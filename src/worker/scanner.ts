@@ -692,7 +692,7 @@ export class ScannerService {
             record.ok = !http.error;
             record.error = http.error;
           } else if (step.tool === 'tls') {
-            const tls = await this.tlsCheckImpl(job.target);
+            const tls = await this.tlsCheckImpl(job.target, { resolver: this.resolver });
             observations.tls = tls;
             record.ok = !tls.error;
             record.error = tls.error;

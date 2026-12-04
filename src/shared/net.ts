@@ -47,27 +47,47 @@ export function ipv4FromInt(value: number): string {
 /** Expand an IPv6 address into its canonical 8 x 16-bit segment form. */
 export function ipv6ToSegments(ip: string): number[] {
   if (!isIpv6(ip)) throw new Error(`Invalid IPv6 address: ${ip}`);
-  // Reconstruct full form from node:net which normalizes to 8 groups.
-  const normalized = ip.toLowerCase();
+  let normalized = ip.toLowerCase();
+
+  // Convert an embedded IPv4 dotted-quad suffix (e.g. ::ffff:127.0.0.1 or
+  // ::0:ffff:169.254.169.254) into two 16-bit hex segments before splitting.
+  if (normalized.includes('.')) {
+    const lastColon = normalized.lastIndexOf(':');
+    if (lastColon === -1) throw new Error(`Invalid IPv6 address: ${ip}`);
+    const v4Part = normalized.slice(lastColon + 1);
+    if (!isIpv4(v4Part)) throw new Error(`Invalid IPv6 address: ${ip}`);
+    const v4 = ipv4ToInt(v4Part);
+    const hi = ((v4 >>> 16) & 0xffff).toString(16);
+    const lo = (v4 & 0xffff).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
   let head: string[];
   let tail: string[];
-  let segments: number[];
 
   const hasDoubleColon = normalized.includes('::');
   if (!hasDoubleColon) {
     head = normalized.split(':');
     tail = [];
   } else {
-    const [h, t] = normalized.split('::');
+    const parts = normalized.split('::');
+    if (parts.length > 2) throw new Error(`Invalid IPv6 address: ${ip}`);
+    const [h, t] = parts;
     head = h === '' ? [] : h.split(':');
     tail = t === '' ? [] : t.split(':');
   }
   const fillCount = 8 - head.length - tail.length;
-  if (fillCount < 0) throw new Error(`Invalid IPv6 address: ${ip}`);
-  segments = head
-    .map((s) => parseInt(s || '0', 16))
-    .concat(new Array(fillCount).fill(0))
-    .concat(tail.map((s) => parseInt(s || '0', 16)));
+  if (fillCount < 0 || (!hasDoubleColon && fillCount !== 0)) throw new Error(`Invalid IPv6 address: ${ip}`);
+
+  const parseSegment = (s: string): number => {
+    if (!/^[0-9a-f]{1,4}$/.test(s)) throw new Error(`Invalid IPv6 address: ${ip}`);
+    return parseInt(s, 16);
+  };
+
+  const segments = head
+    .map(parseSegment)
+    .concat(new Array<number>(fillCount).fill(0))
+    .concat(tail.map(parseSegment));
 
   if (segments.length !== 8) throw new Error(`Invalid IPv6 address: ${ip}`);
   return segments;
@@ -152,10 +172,21 @@ export function isBlockedIpv4(ip: string): boolean {
 
 export function isBlockedIpv6(ip: string): boolean {
   if (!isIpv6(ip)) return false;
-  // IPv4-mapped addresses: validate the embedded IPv4 address instead.
-  if (ip.startsWith('::ffff:')) {
-    const v4 = ip.slice('::ffff:'.length);
-    if (isIpv4(v4)) return isBlockedIpv4(v4);
+  let segments: number[];
+  try {
+    segments = ipv6ToSegments(ip);
+  } catch {
+    return true;
+  }
+  const allZeroPrefix = segments[0] === 0 && segments[1] === 0 && segments[2] === 0 && segments[3] === 0 && segments[4] === 0;
+  // IPv4-mapped IPv6 (::ffff:0:0/96 in any notation, e.g. ::FFFF:..., ::0:ffff:..., ::ffff:7f00:1)
+  if (allZeroPrefix && segments[5] === 0xffff) {
+    const v4 = ipv4FromInt(((segments[6] << 16) >>> 0) + segments[7]);
+    return isBlockedIpv4(v4);
+  }
+  // Deprecated IPv4-compatible / unspecified / loopback prefix (::/96)
+  if (allZeroPrefix && segments[5] === 0) {
+    return true;
   }
   return BLOCKED_IPV6_CIDRS.some((cidr) => cidrContainsIpv6(ip, cidr));
 }

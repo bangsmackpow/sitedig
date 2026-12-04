@@ -45,16 +45,22 @@ export function getSessionUser(token: string | undefined): SessionUser | null {
   if (!token) return null;
   const row = getDb()
     .prepare(
-      `SELECT s.id AS session_id, s.last_seen_at AS session_last_seen_at, u.*
+      `SELECT s.id AS session_id, s.expires_at AS session_expires_at, s.last_seen_at AS session_last_seen_at, u.*
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.revoked_at IS NULL`,
     )
-    .get(hashToken(token)) as (UserRow & { session_id: number; expires_at: string; session_last_seen_at: string | null }) | undefined;
+    .get(hashToken(token)) as
+    | (UserRow & { session_id: number; session_expires_at: string; session_last_seen_at: string | null })
+    | undefined;
   if (!row) return null;
   const now = Date.now();
-  if (new Date(row.expires_at).getTime() < now) return null;
-  if (row.session_last_seen_at && now - Date.parse(row.session_last_seen_at) > SESSION_IDLE_TTL_MS) return null;
+  const expiresAtMs = Date.parse(row.session_expires_at);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs < now) return null;
+  if (row.session_last_seen_at) {
+    const lastSeenMs = Date.parse(row.session_last_seen_at);
+    if (!Number.isFinite(lastSeenMs) || now - lastSeenMs > SESSION_IDLE_TTL_MS) return null;
+  }
   if (row.deleted_at) return null;
   if (row.status === 'disabled') return null;
   return { user: row as UserRow, sessionId: row.session_id };

@@ -17,10 +17,11 @@ npm run typecheck      # tsc web + worker
 npm test               # vitest (stub tools; never scans real targets)
 npm run build          # worker compile + Next.js production build
 npm run validate:compose
+npm run pdf:preview    # render a sample PDF from the report model
 node scripts/generate-icons.mjs   # regenerate apple-icon.png + favicon.ico from icon.svg
 ```
 
-Run `npm run lint`, `npm run typecheck`, and `npm test` before declaring work complete. CI (`.github/workflows/ci.yml`) runs all three plus a Docker build/Trivy scan on `main`.
+Run `npm run lint`, `npm run typecheck`, and `npm test` before declaring work complete. CI (`.github/workflows/ci.yml`) runs all three plus a Docker build/Trivy scan on `main`. The suite currently has 220 tests, including stub-tool integration tests and DMARC regression coverage.
 
 ## Architecture boundaries (do not violate)
 
@@ -37,17 +38,29 @@ Run `npm run lint`, `npm run typecheck`, and `npm test` before declaring work co
 - Reports are never stored. Scan history persists metadata + finding counts, plus finding fingerprint/title/severity/category/affected/source-tool metadata for change detection. Never store evidence, descriptions, remediation text, or full reports.
 - Do not add code comments unless they explain non-obvious intent.
 
-## Subsystems added recently
+## Key subsystems
 
 - **Email** (`src/server/email/`): provider-selectable `Mailer` — Resend (REST via `fetch`, no SDK) or SMTP. Chosen by `EMAIL_PROVIDER`; defaults to Resend when `RESEND_API_KEY` is set. Templates in `templates.ts`.
 - **MFA** (`src/server/auth/mfa.ts`): email OTP + TOTP (RFC 6238, `node:crypto`) + recovery codes. Login issues a challenge and only creates a session after verification (`/api/auth/mfa/verify`). Enrollment via `/api/account/mfa`.
 - **Scan history** (`src/server/scans.ts`): the worker POSTs a report-free summary to `POST /api/internal/scan-events` (bearer token); the web upserts `scans`/`scan_tools`. UIs: `/history` (user) and `/admin/scans` (admin analytics + CSV).
 - **Digest** (`src/server/digest.ts`, `src/instrumentation.ts`): hourly in-process tick sends the daily admin digest and sweeps scan history.
 - **Report viewer** (`src/app/scan/[id]/page.tsx`, `GET /api/scan/[id]/report`): renders the worker's in-memory `ReportModel` while the artifact TTL is active. Ownership is checked against the `scans` table; reports are still never persisted.
-- **Trust modules** (`web-trust`, `domain-hardening`, `infra-intel`): in-process checks in `src/worker/` wired through `expandModules` in `src/shared/profiles.ts`. New outbound HTTP must use `src/worker/safe-fetch.ts` (per-hop DNS validation, redirect caps, body caps).
+- **Trust modules** (`web-trust`, `domain-hardening`, `infra-intel`): in-process checks in `src/worker/` wired through `expandModules` in `src/shared/profiles.ts`. New outbound HTTP must use `src/worker/safe-fetch.ts` (per-hop DNS validation, pinned-IP socket connections via `src/worker/pinned-fetch.ts`, redirect caps, body caps).
 - **Recurring scans** (`src/server/schedules.ts`, `src/server/scheduler.ts`, `src/server/scan-diffs.ts`): Premium-only daily/weekly schedules dispatched on a 5-minute web tick. `scan_findings` stores fingerprint/title/severity/category/affected/source-tools metadata only; never evidence or full reports. Alerts default to new high/critical findings.
 - **PDF reports** (`src/worker/pdf/`, `src/shared/report-presentation.ts`): PDFKit design system with vendored IBM Plex fonts, vector charts, executive dashboard, posture scorecards, and a technical appendix. Keep the web viewer and PDF metrics derived from the shared presentation model.
+- **PHP2Shell advisory** (`src/shared/advisories.ts`, `src/worker/php-runtime.ts`): offline, version-based detection for CVE-2026-109618 / CVE-2026-109619. It runs on every scan and powers the free `php` profile; never send exploit payloads or add network lookups to this path.
+- **Email/DMARC posture** (`src/worker/email-posture.ts`): DMARC discovery must accept standard `v=DMARC1;` syntax, join split TXT chunks, and fall back from `www.<domain>` to `_dmarc.<domain>`. Keep `tests/email-posture.test.ts` passing; do not tighten the version boundary back to whitespace-only.
+- **Commercial surfaces** (`src/shared/pricing.ts`, `src/app/pricing`, `src/app/acceptable-use`, `src/app/support`): display prices are `$20/month` and `$200/year`; Stripe Prices remain the billing source of truth. `/support` is Premium-only and only shows the contact when `SUPPORT_EMAIL` is set.
+- **UI theme** (`src/app/globals.css`, `src/app/components/ThemeToggle.tsx`): responsive security-console styling with light/dark themes and no decorative animation. Preserve accessible contrast and the static network backdrop.
+
+## Documentation
+
+- `README.md` is the user-facing feature, deployment, pricing, configuration, and limitations reference.
+- `AGENTS.md` (this file) is the implementation guardrail; update it when architecture boundaries or verification commands change.
+- `FUTURE-WORK.md` is the prioritized backlog; mark items complete only after code and tests land.
+- `DEEPSEEK-V4-FLASH-*.md` are historical handoffs and must remain clearly marked as superseded.
+- Keep `README.md`, `.env.example`, `docker-compose.yml`, and the config table in sync when adding or changing environment variables.
 
 ## Environment
 
-`.env.example` is the authoritative list. New vars: `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM`, `WEB_BASE_URL` (worker), `SCAN_HISTORY_RETENTION_DAYS`, `MAX_SCHEDULES_PER_USER`, `ADMIN_DIGEST_ENABLED`, `ADMIN_DIGEST_HOUR`, `ADMIN_DIGEST_RECIPIENTS`, `DOH_ENDPOINT`, `IP_INTEL_ENDPOINT`. Keep `docker-compose.yml`, the README config table, and `.env.example` in sync when adding config.
+`.env.example` is the authoritative list. Image/deployment vars: `SITEDIG_IMAGE`, `SITEDIG_TAG`, `DEPLOYMENT_MODE`, `APP_BASE_URL`, `SCAN_SERVICE_TOKEN`. Recent vars: `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM`, `WEB_BASE_URL` (worker), `SCAN_HISTORY_RETENTION_DAYS`, `MAX_SCHEDULES_PER_USER`, `ADMIN_DIGEST_ENABLED`, `ADMIN_DIGEST_HOUR`, `ADMIN_DIGEST_RECIPIENTS`, `DOH_ENDPOINT`, `IP_INTEL_ENDPOINT`, `SUPPORT_EMAIL`, `STRIPE_ANNUAL_PRICE_ID`. Keep `docker-compose.yml`, the README config table, and `.env.example` in sync when adding config.

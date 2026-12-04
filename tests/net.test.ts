@@ -102,10 +102,19 @@ describe('blocked IPv6 ranges', () => {
     expect(isBlockedIpv6('64:ff9b::1')).toBe(true);
   });
 
-  it('blocks IPv4-mapped private addresses', () => {
+  it('blocks IPv4-mapped private addresses in all canonical and non-canonical forms', () => {
     expect(isBlockedIpv6('::ffff:10.0.0.1')).toBe(true);
     expect(isBlockedIpv6('::ffff:192.168.1.1')).toBe(true);
     expect(isBlockedIpv6('::ffff:127.0.0.1')).toBe(true);
+    expect(isBlockedIpv6('::FFFF:127.0.0.1')).toBe(true);
+    expect(isBlockedIpv6('::0:ffff:127.0.0.1')).toBe(true);
+    expect(isBlockedIpv6('::0:ffff:169.254.169.254')).toBe(true);
+    expect(isBlockedIpv6('0:0:0:0:0:ffff:10.0.0.1')).toBe(true);
+    expect(isBlockedIpv6('0:0:0:0:0:ffff:169.254.169.254')).toBe(true);
+    expect(isBlockedIpv6('::ffff:7f00:1')).toBe(true);
+    expect(isBlockedIpv6('::127.0.0.1')).toBe(true);
+    expect(isBlockedAddress('::0:ffff:169.254.169.254')).toBe(true);
+    expect(isBlockedAddress('::0:ffff:93.184.216.34')).toBe(false);
   });
 
   it('allows public IPv6', () => {

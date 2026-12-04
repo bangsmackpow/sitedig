@@ -1,7 +1,7 @@
 # Future work
 
-Items identified during the production-readiness review that were not part of the
-completed P0/P1 fix train. Work through these in priority order.
+Items identified during the production-readiness review and follow-up fixes that
+remain open. Work through these in priority order.
 
 ## Security hardening
 
@@ -15,8 +15,9 @@ completed P0/P1 fix train. Work through these in priority order.
       re-enable blocking CI once the actionable set is clear. Trivy currently
       reports them without failing the build so deploys are not blocked.
 - [ ] Add a worker egress firewall/policy that denies RFC1918, link-local, and
-      metadata ranges, and pin validated IPs for HTTP checks where possible.
-      Pre-tool DNS validation alone does not stop tool-level rebinding.
+      metadata ranges (in-process HTTP/TLS checks now pin validated IPs on the
+      socket via `src/worker/pinned-fetch.ts` and `tlsCheck`, while external
+      subprocess tools still rely on pre-tool DNS validation).
 - [ ] Segment networks so the proxy cannot reach worker endpoints, and deny
       `/api/internal/*` at the proxy layer.
 
@@ -34,6 +35,10 @@ completed P0/P1 fix train. Work through these in priority order.
       version-based check in `src/shared/advisories.ts` +
       `src/worker/php-runtime.ts`, surfaced by `buildFindings`, with a
       dedicated free `php` profile.
+- [x] DMARC discovery reliability: accept standard `v=DMARC1;` records,
+      join split TXT chunks, fall back from `www.<domain>` to the apex,
+      distinguish `p=none` from missing `rua=`, and cover the regressions in
+      `tests/email-posture.test.ts` and `tests/findings.test.ts`.
 - [ ] Extend the curated advisory framework to more runtimes (IIS, Tomcat/Java,
       nginx, Apache) using the same version-range model.
 - [ ] Expand `mapTechnologyToOsv` to cover PHP, IIS, Tomcat/Java, and other

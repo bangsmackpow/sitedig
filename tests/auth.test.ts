@@ -133,6 +133,17 @@ describe('sessions', () => {
     expect(getSessionUser(token)).toBeNull();
   });
 
+  it('enforces absolute session expiry even when last_seen_at is fresh', () => {
+    const user = createUser({ email: 'expired@example.com', passwordHash: 'x', verified: true });
+    const { token } = createSession(user.id);
+    const now = new Date().toISOString();
+    const past = new Date(Date.now() - 60_000).toISOString();
+    getDb()
+      .prepare('UPDATE sessions SET expires_at = ?, last_seen_at = ? WHERE user_id = ?')
+      .run(past, now, user.id);
+    expect(getSessionUser(token)).toBeNull();
+  });
+
   it('uses a single canonical cookie name regardless of secure context', () => {
     expect(sessionCookieName()).toBe('sitedig_session');
   });

@@ -22,6 +22,8 @@ It is **not** a vulnerability scanner. It never runs exploitation, brute force, 
 
 - **Accounts & access control** — email/password accounts with email verification and password reset, DB-backed sessions, an admin console, and **multi-factor authentication** (email one-time codes via Resend, plus TOTP authenticator apps with single-use recovery codes). Two deployment modes: `hosted` (public multi-tenant SaaS with Stripe billing) and `self-hosted` (single-org install with an env-bootstrapped first admin).
 - **Email delivery** — provider-selectable outbound email via **Resend** (REST, no SDK) or SMTP, used for verification, password reset, MFA codes, and the daily admin digest.
+- **Security-console UI** — responsive light and dark themes, accessible contrast, and a static network backdrop. The interface is intentionally calm and fast: no decorative animation, clear scan status, and plain-language scope before every scan.
+- **Clear commercial terms** — a public Acceptable Use Policy at `/acceptable-use`, transparent Free/Premium pricing at `/pricing`, and a Premium-only support contact at `/support` when `SUPPORT_EMAIL` is configured.
 - **Five scan profiles** — Quick, PHP2Shell Check (free), Standard, Deep, and a bounded Custom profile, each with plain-language scope, tool, noise, and duration descriptions shown before you scan.
 - **Free emergency checks** - curated offline runtime advisories (starting with PHP2Shell, CVE-2026-109618 / CVE-2026-109619) run on every scan and in a dedicated free PHP2Shell profile. Detection is version-based from existing fingerprints; no exploit payloads are sent.
 - **Strict target safety** — RFC1918, loopback, link-local, multicast, reserved, documentation, IPv6 ULA, and cloud-metadata addresses are rejected. DNS is re-validated before *every* tool, DNS rebinding is detected, and every HTTP redirect destination is safety-checked.
@@ -47,8 +49,10 @@ Browser ── HTTPS ──> Nginx Proxy Manager ──> web (Next.js, port 3000
                                               │  execa(argv[]) — no shell
                                               ▼
       core:  nmap · whatweb · HTTP/TLS · wpscan*
-      modules: subfinder · dnsx · email-posture · nuclei · retire.js · httpx
-               · testssl.sh · feroxbuster · waybackurls · OSV · RDAP
+      modules: subfinder | dnsx | email-posture | nuclei | retire.js | httpx
+               | testssl.sh | feroxbuster | waybackurls | OSV | RDAP
+               | crawl-rules | security-txt | page-recon | dns-hardening
+               | dnssec | ip-intel
                                               │
                                               ▼
                                    PDF + Markdown artifacts (temp, TTL-swept)
@@ -72,7 +76,7 @@ npm run dev:worker
 npm run dev
 ```
 
-Set `WORKER_URL=http://localhost:8081` and `SCAN_SERVICE_TOKEN` (a random value of at least 32 characters) in your environment; both services refuse to start without it. On first web startup, set `INITIAL_ADMIN_EMAIL`/`INITIAL_ADMIN_PASSWORD` to bootstrap the first admin account (self-hosted mode). Running scans now requires signing in. The web service uses a SQLite database (default `./data/sitedig.sqlite` via `DATABASE_PATH`) — the directory is created automatically.
+Set `WORKER_URL=http://localhost:8081`, `SCAN_SERVICE_TOKEN` (a random value of at least 32 characters), and `APP_BASE_URL=http://localhost:3000` in your environment; both services refuse to start without the token. On first web startup, set `INITIAL_ADMIN_EMAIL`/`INITIAL_ADMIN_PASSWORD` to bootstrap the first admin account (self-hosted mode). Running scans requires signing in. The web service uses a SQLite database (default `./data/sitedig.sqlite` via `DATABASE_PATH`) — the directory is created automatically. See `.env.example` for the complete variable list.
 
 > In `self-hosted` mode without email delivery configured (Resend or SMTP), public registration is disabled; accounts are created by an admin (or via the first-admin bootstrap). Registration becomes available once email delivery is configured.
 
@@ -88,7 +92,7 @@ Set `WORKER_URL=http://localhost:8081` and `SCAN_SERVICE_TOKEN` (a random value 
 
 ### 2. Portainer stack
 
-In Portainer: **Stacks → Add stack**, choose the repo or paste this compose file, and add environment variables (see [Configuration](#configuration)).
+In Portainer: **Stacks → Add stack**, point the stack at this repository (or paste [`docker-compose.yml`](./docker-compose.yml)) and add environment variables (see [Configuration](#configuration)). The repository file is the canonical stack: it also applies `no-new-privileges`, drops all capabilities, caps PIDs, limits container logging, enables graceful shutdown, and uses `${SITEDIG_IMAGE}` / `${SITEDIG_TAG}`. The abbreviated listing below shows the service shape and environment wiring.
 
 ```yaml
 name: sitedig
@@ -210,7 +214,7 @@ docker compose pull && docker compose up -d
 - **Free** — core profiles, PHP2Shell Check, PDF/Markdown reports, scan history. No card required.
 - **Premium** — $20/month or $200/year (two months free): all nine add-on modules, daily/weekly recurring scans, change detection and alerts, the remediation playbook, and email support.
 
-The prices shown in the app are display values (`src/shared/pricing.ts`). Create matching monthly and annual recurring Prices in Stripe and set `STRIPE_PRICE_ID` and `STRIPE_ANNUAL_PRICE_ID`; Stripe remains the billing source of truth. Premium can also be granted manually by an admin in self-hosted mode.
+The prices shown in the app are display values (`src/shared/pricing.ts`). Create matching monthly and annual recurring Prices in Stripe and set `STRIPE_PRICE_ID` and `STRIPE_ANNUAL_PRICE_ID`; Stripe remains the billing source of truth. Premium can also be granted manually by an admin in self-hosted mode. Premium support is email-only through `SUPPORT_EMAIL`; no uptime or response-time SLA is offered.
 
 ## Configuration
 
@@ -256,7 +260,8 @@ The prices shown in the app are display values (`src/shared/pricing.ts`). Create
 Rejected at queue time and re-validated before **every** tool run:
 
 - IPv4: RFC1918, loopback, link-local (incl. `169.254.169.254` metadata), CGNAT, multicast, TEST-NET documentation ranges, reserved/broadcast.
-- IPv6: loopback, unspecified, ULA (`fc00::/7`), link-local, multicast, NAT64, Teredo, 6to4, documentation, IPv4-mapped private.
+- IPv6: loopback, unspecified, ULA (`fc00::/7`), link-local, multicast, NAT64, Teredo, 6to4, documentation, IPv4-compatible (`::/96`), and IPv4-mapped private/reserved addresses in any notation.
+- Outbound in-process HTTP/TLS checks pin the validated IP directly on the socket (`src/worker/pinned-fetch.ts` and `tlsCheck`) so the OS never performs a second DNS lookup after validation.
 - HTTP redirect destinations are resolved and validated before being followed.
 - DNS rebinding (a hostname resolving differently between checks) aborts the scan.
 
@@ -291,6 +296,8 @@ SiteDig ships a set of **Premium add-on modules**. A user must hold an active Pr
 | Web Trust & Crawl | `web-trust` | crawl-rules, security-txt, page-recon, header-posture | robots.txt (including AI-crawler rules), sitemap, security.txt, page metadata/social tags, linked pages, mixed content/SRI, third-party and tracker inventory, plus HSTS/CSP/cookie/ALPN grading |
 | Domain & Email Hardening | `domain-hardening` | dns-hardening, dnssec | CAA, SOA, SRV, resolver addresses, DNSSEC (Cloudflare DoH), DKIM selector discovery, BIMI, and detailed DMARC grading |
 | Infrastructure Intel | `infra-intel` | ip-intel | IP geolocation, ASN/network ownership, reverse DNS, and WAF/CDN fingerprinting from response headers and cookies |
+
+DMARC discovery accepts the standard `v=DMARC1; p=...` syntax (the semicolon after the version), joins split TXT chunks, and checks `_dmarc.<scanned host>`. When the scanned host is `www.<domain>` and no host-specific record exists, it falls back to `_dmarc.<domain>`. It reports `p=none` and missing `rua=` separately instead of treating both as “monitoring-only.”
 
 Each module's tools are guarded by argument allowlists (`assertApprovedArgs`), per-tool timeouts, and non-destructive template/wordlist policies. The vulnerability-scan module runs **only** the curated `NUCLEI_TEMPLATES` allowlist, and `waybackurls` runs with `--no-subs` so live re-verification never leaves the exact target host.
 
@@ -392,7 +399,7 @@ Notes:
 ```bash
 npm run lint           # next lint (web + shared)
 npm run typecheck      # tsc (web) + tsc (worker)
-npm test               # vitest — 161 tests, including stub-tool integration tests
+npm test               # vitest — 220 tests, including stub-tool integration tests
 npm run build          # worker compile + Next.js production build
 npm run validate:compose
 ```
@@ -405,12 +412,14 @@ Test scanners are Node stubs under `tests/fixtures/stub-bin/` — the test suite
 - The worker runs as a **non-root** user; `nmap -sT` (TCP connect) requires no raw sockets or `privileged: true`.
 - Web and worker are process-isolated; the worker is only reachable on the internal network behind a bearer token. The token is required at startup, and internal endpoints fail closed when it is unset.
 - Reports never include raw tool output; troubleshooting logs stay in Docker/Portainer.
+- Web mutations require same-origin/CSRF validation, logged-in routes are guarded server-side, login/registration/reset/MFA endpoints are rate-limited, and MFA changes require the current password.
 
 ## Known limitations
 
 - Detection-oriented only — no exploit validation or vulnerability confirmation.
 - External data sources are limited to the OSV vulnerability database and, with the relevant modules, the Wayback Machine, WHOIS/RDAP, Cloudflare DNS-over-HTTPS (DNSSEC), a no-key IP geolocation service, and the optional WPScan API token. Shodan/Censys and other external vulnerability APIs are not integrated.
 - The `asset-discovery` module opens one `EHLO` connection to the domain's primary MX (after validating it resolves to a public address) to test STARTTLS; no mail is ever sent. The `content-discovery` module queries the Wayback Machine for the target host. The `web-trust` module fetches only the target origin (robots.txt, sitemap, security.txt and the page itself); it never crawls third-party links. The `domain-hardening` module sends DNS queries to the configured DoH endpoint, and `infra-intel` sends resolved IPs to the configured geolocation endpoint.
+- DMARC discovery checks the scanned host and falls back to the apex for `www.` hosts. It does not perform full public-suffix organizational-domain discovery for arbitrary subdomains; a DMARC record on an organizational domain may be reported missing when scanning an unrelated subdomain.
 - `npm audit` reports transitive `postcss`/`sharp` advisories from the Next.js 15 toolchain; these are build/runtime-image-optimization dependencies this app does not exercise. Upgrading to Next 16 (a breaking change) resolves them and is a recommended follow-up.
 
 ## Roadmap (explicitly deferred)

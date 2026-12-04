@@ -9,6 +9,7 @@ import {
 import { formatHostForUrl } from '../shared/net';
 import type { HttpObservation, NormalizedTarget, TlsObservation } from '../shared/types';
 import { resolveAndValidate, resolveRedirectLocation, validateRedirect, type DnsResolver } from './dns';
+import { pinnedFetch } from './pinned-fetch';
 
 export interface HttpCheckDeps {
   userAgent?: string;
@@ -37,39 +38,36 @@ export async function httpCheck(target: NormalizedTarget, deps: HttpCheckDeps): 
     try {
       let hops = 0;
       for (;;) {
-        // Re-validate immediately before each request, not just redirects.
-        await resolveAndValidate(currentUrl.hostname, deps.resolver);
-        const res = await fetch(currentUrl, {
-          redirect: 'manual',
-          signal: AbortSignal.timeout(HTTP_CHECK_TIMEOUT_MS),
+        // Re-validate immediately before each request and pin the validated IP.
+        const resolved = await resolveAndValidate(currentUrl.hostname, deps.resolver);
+        const res = await pinnedFetch(currentUrl, {
+          pinnedIp: resolved.addresses[0],
+          timeoutMs: HTTP_CHECK_TIMEOUT_MS,
+          maxBytes: 0,
           headers: { 'user-agent': userAgent, accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
         });
 
         if (res.status >= 300 && res.status < 400) {
-          const location = res.headers.get('location');
+          const location = res.headers['location'];
           if (!location) {
             finalStatus = res.status;
             finalHeaders = collectHeaders(res.headers);
             finalUrl = currentUrl.toString();
-            res.body?.cancel();
             break;
           }
           if (!deps.followRedirects) {
             finalStatus = res.status;
             finalHeaders = collectHeaders(res.headers);
             finalUrl = currentUrl.toString();
-            res.body?.cancel();
             break;
           }
           if (hops >= MAX_HTTP_REDIRECTS) {
             error = `Too many redirects (limit ${MAX_HTTP_REDIRECTS})`;
-            res.body?.cancel();
             break;
           }
           const next = resolveRedirectLocation(location, currentUrl);
           if (!next) {
             error = `Invalid redirect Location: ${location}`;
-            res.body?.cancel();
             break;
           }
           // Validate the redirect destination before following it.
@@ -77,20 +75,17 @@ export async function httpCheck(target: NormalizedTarget, deps: HttpCheckDeps): 
             await validateRedirect(next, deps.resolver);
           } catch (e) {
             error = `Blocked redirect to ${next.hostname}: ${(e as Error).message}`;
-            res.body?.cancel();
             break;
           }
           redirects.push({ status: res.status, to: next.toString() });
           hops += 1;
           currentUrl = next;
-          res.body?.cancel();
           continue;
         }
 
         finalStatus = res.status;
         finalHeaders = collectHeaders(res.headers);
         finalUrl = currentUrl.toString();
-        res.body?.cancel();
         break;
       }
       break; // success path
@@ -114,28 +109,33 @@ export async function httpCheck(target: NormalizedTarget, deps: HttpCheckDeps): 
   };
 }
 
-function collectHeaders(headers: Headers): Record<string, string> {
+function collectHeaders(headers: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   let count = 0;
-  headers.forEach((value, key) => {
-    if (count >= 200) return;
+  for (const [key, value] of Object.entries(headers)) {
+    if (count >= 200) break;
     const lower = key.toLowerCase();
     // Never persist cookie values in the report model; the header-posture
     // check records cookie names/flags only.
-    if (lower === 'set-cookie') return;
+    if (lower === 'set-cookie') continue;
     out[lower] = value.slice(0, 2000);
     count += 1;
-  });
+  }
   return out;
 }
 
-export async function tlsCheck(target: NormalizedTarget): Promise<TlsObservation> {
+export interface TlsCheckDeps {
+  resolver?: DnsResolver;
+}
+
+export async function tlsCheck(target: NormalizedTarget, deps: TlsCheckDeps = {}): Promise<TlsObservation> {
   const port = 443;
-  await resolveAndValidate(target.host);
+  const resolved = await resolveAndValidate(target.host, deps.resolver);
+  const pinnedIp = resolved.addresses[0];
   return new Promise<TlsObservation>((resolvePromise) => {
     const servername = isIP(target.host) ? undefined : target.host;
     const socket: TLSSocket = tlsConnect({
-      host: target.host,
+      host: pinnedIp,
       port,
       servername,
       rejectUnauthorized: false,
