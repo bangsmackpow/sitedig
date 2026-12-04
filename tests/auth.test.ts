@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getDb, resetDbForTests } from '../src/server/db';
-import { hashPassword, verifyPassword, validatePasswordStrength } from '../src/server/auth/passwords';
+import { hashPassword, needsRehash, verifyPassword, validatePasswordStrength } from '../src/server/auth/passwords';
 import { createSession, getSessionUser, revokeAllUserSessions, sessionCookieName } from '../src/server/auth/sessions';
 import { countActiveAdmins, createUser, getUserByEmail, getUserById, setStripeCustomerId, updateUserStatus } from '../src/server/users';
 import { grantEntitlement, revokeEntitlement, isPremium, canUseModule, hasEntitlement, PREMIUM_KEY } from '../src/server/entitlements';
@@ -65,12 +65,26 @@ afterAll(() => {
 });
 
 describe('passwords', () => {
-  it('hashes and verifies a password', async () => {
+  it('hashes and verifies a password with scrypt$2$ and supports legacy scrypt$1$ rehash on login', async () => {
     const hash = await hashPassword('correct horse battery staple');
-    expect(hash).toMatch(/^scrypt\$1\$/);
+    expect(hash).toMatch(/^scrypt\$2\$/);
     expect(hash).not.toContain('correct horse');
+    expect(needsRehash(hash)).toBe(false);
     await expect(verifyPassword('correct horse battery staple', hash)).resolves.toBe(true);
     await expect(verifyPassword('wrong password 123', hash)).resolves.toBe(false);
+
+    // Verify legacy scrypt$1$ hash and transparent rehash on login
+    const { scryptSync } = await import('node:crypto');
+    const legacySalt = '00112233445566778899aabbccddeeff';
+    const legacyDerived = scryptSync('legacy secret password', legacySalt, 64).toString('hex');
+    const legacyHash = `scrypt$1$${legacySalt}$${legacyDerived}`;
+    expect(needsRehash(legacyHash)).toBe(true);
+    await expect(verifyPassword('legacy secret password', legacyHash)).resolves.toBe(true);
+
+    const user = createUser({ email: 'legacy@example.com', passwordHash: legacyHash, verified: true });
+    const loggedIn = await login(user.email, 'legacy secret password');
+    expect(loggedIn.password_hash).toMatch(/^scrypt\$2\$/);
+    expect(getUserById(user.id)?.password_hash).toMatch(/^scrypt\$2\$/);
   });
 
   it('rejects malformed stored hashes', async () => {

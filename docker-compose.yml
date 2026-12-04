@@ -41,6 +41,7 @@ services:
       ENABLED_MODULES: ${ENABLED_MODULES:-}
       SCAN_HISTORY_RETENTION_DAYS: ${SCAN_HISTORY_RETENTION_DAYS:-365}
       MAX_SCHEDULES_PER_USER: ${MAX_SCHEDULES_PER_USER:-10}
+      MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:-}
       ADMIN_DIGEST_ENABLED: ${ADMIN_DIGEST_ENABLED:-false}
       ADMIN_DIGEST_HOUR: ${ADMIN_DIGEST_HOUR:-8}
       ADMIN_DIGEST_RECIPIENTS: ${ADMIN_DIGEST_RECIPIENTS:-}
@@ -48,6 +49,7 @@ services:
       - sitedig-data:/data
     networks:
       - backend
+      - sitedig-internal
     restart: unless-stopped
     init: true
     stop_grace_period: 20s
@@ -97,7 +99,7 @@ services:
       CONTENT_WORDLIST: ${CONTENT_WORDLIST:-/opt/sitedig/wordlists/common.txt}
       APP_VERSION: ${SITEDIG_TAG:-latest}
     networks:
-      - backend
+      - sitedig-internal
     restart: unless-stopped
     init: true
     stop_grace_period: 25s
@@ -126,6 +128,8 @@ services:
 networks:
   backend:
     external: true
+  sitedig-internal:
+    driver: bridge
 
 volumes:
   sitedig-data:

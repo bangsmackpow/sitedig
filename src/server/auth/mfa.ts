@@ -1,7 +1,31 @@
-import { createHmac, randomBytes, randomInt, timingSafeEqual, createHash } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { APP_NAME } from '../../shared/constants';
 import { getDb } from '../db';
 import type { UserRow } from '../users';
+
+function deriveKey(purpose: 'enc' | 'hmac'): Buffer {
+  const base = process.env.MFA_ENCRYPTION_KEY || process.env.SCAN_SERVICE_TOKEN || 'sitedig-dev-mfa-key';
+  return createHash('sha256').update(`sitedig:mfa:${purpose}:v1:${base}`).digest();
+}
+
+export function encryptTotpSecret(plaintext: string): string {
+  if (plaintext.startsWith('enc$1$')) return plaintext;
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', deriveKey('enc'), iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc$1$${iv.toString('hex')}$${tag.toString('hex')}$${encrypted.toString('hex')}`;
+}
+
+export function decryptTotpSecret(stored: string): string {
+  if (!stored.startsWith('enc$1$')) return stored;
+  const parts = stored.split('$');
+  if (parts.length !== 5) throw new Error('Malformed encrypted TOTP secret.');
+  const [, , ivHex, tagHex, dataHex] = parts;
+  const decipher = createDecipheriv('aes-256-gcm', deriveKey('enc'), Buffer.from(ivHex, 'hex'));
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  return Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]).toString('utf8');
+}
 
 // --- TOTP (RFC 6238, SHA-1, 6 digits, 30s step) ----------------------------
 
@@ -62,7 +86,7 @@ export function generateTotpSecret(bytes = 20): string {
 
 /** Compute the TOTP code for a given time-step counter. */
 export function totpCode(secret: string, counter: number, digits = TOTP_DIGITS): string {
-  return hotp(base32Decode(secret), counter, digits);
+  return hotp(base32Decode(decryptTotpSecret(secret)), counter, digits);
 }
 
 export function totpCounter(atMs: number, stepSeconds = TOTP_STEP_SECONDS): number {
@@ -75,15 +99,25 @@ function safeEqual(a: string, b: string): boolean {
   return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
-/** Verify a submitted TOTP code within a ±window of the current step. */
-export function verifyTotp(secret: string, code: string, atMs = Date.now(), window = TOTP_WINDOW): boolean {
+/**
+ * Verify a submitted TOTP code within a ±window of the current step, returning
+ * the matched time-step counter (or null if invalid).
+ */
+export function verifyTotpStep(secret: string, code: string, atMs = Date.now(), window = TOTP_WINDOW): number | null {
   const clean = (code ?? '').replace(/\s+/g, '');
-  if (!/^\d{6}$/.test(clean)) return false;
+  if (!/^\d{6}$/.test(clean)) return null;
+  const rawSecret = decryptTotpSecret(secret);
   const counter = totpCounter(atMs);
   for (let i = -window; i <= window; i++) {
-    if (safeEqual(totpCode(secret, counter + i), clean)) return true;
+    const step = counter + i;
+    if (safeEqual(totpCode(rawSecret, step), clean)) return step;
   }
-  return false;
+  return null;
+}
+
+/** Verify a submitted TOTP code within a ±window of the current step. */
+export function verifyTotp(secret: string, code: string, atMs = Date.now(), window = TOTP_WINDOW): boolean {
+  return verifyTotpStep(secret, code, atMs, window) !== null;
 }
 
 /** otpauth:// URI for authenticator apps. */
@@ -117,6 +151,10 @@ function hashSecret(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+function hashPepperedCode(value: string): string {
+  return `hmac$1$${createHmac('sha256', deriveKey('hmac')).update(value).digest('hex')}`;
+}
+
 // --- User MFA state --------------------------------------------------------
 
 export interface MfaState {
@@ -137,15 +175,15 @@ export function setEmailMfaEnabled(userId: number, enabled: boolean): void {
   getDb().prepare('UPDATE users SET mfa_email_enabled = ?, updated_at = ? WHERE id = ?').run(enabled ? 1 : 0, new Date().toISOString(), userId);
 }
 
-/** Store an unconfirmed TOTP secret without touching the active factor. */
+/** Store an unconfirmed TOTP secret (encrypted at rest) without touching the active factor. */
 export function setPendingTotpSecret(userId: number, secret: string): void {
   const now = new Date().toISOString();
   getDb()
     .prepare('UPDATE users SET totp_pending_secret = ?, totp_pending_created_at = ?, updated_at = ? WHERE id = ?')
-    .run(secret, now, now, userId);
+    .run(encryptTotpSecret(secret), now, now, userId);
 }
 
-/** Return a pending secret only while its enrollment window is still valid. */
+/** Return a decrypted pending secret only while its enrollment window is still valid. */
 export function getPendingTotpSecret(userId: number): string | null {
   const row = getDb()
     .prepare('SELECT totp_pending_secret AS secret, totp_pending_created_at AS createdAt FROM users WHERE id = ?')
@@ -153,25 +191,25 @@ export function getPendingTotpSecret(userId: number): string | null {
   if (!row?.secret || !row.createdAt) return null;
   const createdAt = Date.parse(row.createdAt);
   if (!Number.isFinite(createdAt) || Date.now() - createdAt > PENDING_TOTP_TTL_MS) return null;
-  return row.secret;
+  return decryptTotpSecret(row.secret);
 }
 
-/** Promote a confirmed pending secret, replacing any previous active secret. */
+/** Promote a confirmed pending secret (encrypted at rest), replacing any previous active secret. */
 export function enableTotp(userId: number, secret: string): void {
   const now = new Date().toISOString();
   getDb()
     .prepare(
       `UPDATE users SET totp_secret = ?, totp_enabled_at = ?, totp_pending_secret = NULL,
-         totp_pending_created_at = NULL, updated_at = ? WHERE id = ?`,
+         totp_pending_created_at = NULL, totp_last_step = NULL, updated_at = ? WHERE id = ?`,
     )
-    .run(secret, now, now, userId);
+    .run(encryptTotpSecret(secret), now, now, userId);
 }
 
 export function disableTotp(userId: number): void {
   getDb()
     .prepare(
       `UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL,
-         totp_pending_secret = NULL, totp_pending_created_at = NULL, updated_at = ? WHERE id = ?`,
+         totp_pending_secret = NULL, totp_pending_created_at = NULL, totp_last_step = NULL, updated_at = ? WHERE id = ?`,
     )
     .run(new Date().toISOString(), userId);
 }
@@ -180,7 +218,7 @@ export function disableAllMfa(userId: number): void {
   getDb()
     .prepare(
       `UPDATE users SET mfa_email_enabled = 0, totp_secret = NULL, totp_enabled_at = NULL,
-         totp_pending_secret = NULL, totp_pending_created_at = NULL, updated_at = ? WHERE id = ?`,
+         totp_pending_secret = NULL, totp_pending_created_at = NULL, totp_last_step = NULL, updated_at = ? WHERE id = ?`,
     )
     .run(new Date().toISOString(), userId);
   getDb().prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(userId);
@@ -206,7 +244,7 @@ export function replaceRecoveryCodes(userId: number): string[] {
   const tx = db.transaction(() => {
     db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(userId);
     const stmt = db.prepare('INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES (?, ?, ?)');
-    for (const code of codes) stmt.run(userId, hashSecret(code.toUpperCase()), now);
+    for (const code of codes) stmt.run(userId, hashPepperedCode(code.toUpperCase()), now);
   });
   tx();
   return codes;
@@ -215,8 +253,8 @@ export function replaceRecoveryCodes(userId: number): string[] {
 export function consumeRecoveryCode(userId: number, code: string): boolean {
   const normalized = (code ?? '').trim().toUpperCase();
   const row = getDb()
-    .prepare('SELECT id FROM recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL')
-    .get(userId, hashSecret(normalized)) as { id: number } | undefined;
+    .prepare('SELECT id FROM recovery_codes WHERE user_id = ? AND code_hash IN (?, ?) AND used_at IS NULL')
+    .get(userId, hashPepperedCode(normalized), hashSecret(normalized)) as { id: number } | undefined;
   if (!row) return false;
   const result = getDb()
     .prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL')
@@ -270,7 +308,7 @@ export function createLoginChallenge(user: UserRow): CreatedChallenge {
       `INSERT INTO mfa_challenges (user_id, ticket_hash, methods_json, code_hash, expires_at, attempts, created_at)
        VALUES (?, ?, ?, ?, ?, 0, ?)`,
     )
-    .run(user.id, hashSecret(ticket), JSON.stringify(methods), emailCode ? hashSecret(emailCode) : null, new Date(Date.now() + CODE_TTL_MS).toISOString(), now);
+    .run(user.id, hashSecret(ticket), JSON.stringify(methods), emailCode ? hashPepperedCode(emailCode) : null, new Date(Date.now() + CODE_TTL_MS).toISOString(), now);
   return { ticket, methods, emailCode };
 }
 
@@ -289,7 +327,7 @@ export function refreshEmailCode(challengeId: number): string | null {
   // Do not reset attempts: a resend must not bypass the challenge lockout.
   getDb()
     .prepare('UPDATE mfa_challenges SET code_hash = ?, expires_at = ? WHERE id = ?')
-    .run(hashSecret(code), new Date(Date.now() + CODE_TTL_MS).toISOString(), challengeId);
+    .run(hashPepperedCode(code), new Date(Date.now() + CODE_TTL_MS).toISOString(), challengeId);
   return code;
 }
 
@@ -313,15 +351,25 @@ export function verifyChallenge(challenge: MfaChallengeRow, user: UserRow, metho
   getDb().prepare('UPDATE mfa_challenges SET attempts = ? WHERE id = ?').run(attempts, challenge.id);
 
   let valid = false;
+  let matchedTotpStep: number | null = null;
   if (method === 'totp' && user.totp_secret) {
-    valid = verifyTotp(user.totp_secret, code);
+    matchedTotpStep = verifyTotpStep(user.totp_secret, code);
+    if (matchedTotpStep !== null && (user.totp_last_step === null || matchedTotpStep > user.totp_last_step)) {
+      valid = true;
+    }
   } else if (method === 'email') {
-    valid = Boolean(challenge.code_hash) && safeEqual(challenge.code_hash!, hashSecret((code ?? '').replace(/\s+/g, '')));
+    const clean = (code ?? '').replace(/\s+/g, '');
+    valid =
+      Boolean(challenge.code_hash) &&
+      (safeEqual(challenge.code_hash!, hashPepperedCode(clean)) || safeEqual(challenge.code_hash!, hashSecret(clean)));
   } else if (method === 'recovery') {
     valid = consumeRecoveryCode(user.id, code);
   }
 
   if (!valid) return { ok: false, reason: 'invalid_code' };
+  if (matchedTotpStep !== null) {
+    getDb().prepare('UPDATE users SET totp_last_step = ? WHERE id = ?').run(matchedTotpStep, user.id);
+  }
   getDb().prepare('UPDATE mfa_challenges SET used_at = ? WHERE id = ?').run(new Date().toISOString(), challenge.id);
   return { ok: true, userId: user.id, method };
 }

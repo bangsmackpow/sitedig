@@ -1,6 +1,10 @@
 import { isIP } from 'node:net';
-import { isIpv4, isIpv6 } from './net';
+import { formatHostForUrl, isIpv4, isIpv6 } from './net';
 import type { NormalizedTarget } from './types';
+
+export function formatTargetOrigin(target: Pick<NormalizedTarget, 'scheme' | 'host' | 'port'>): string {
+  return `${target.scheme}://${formatHostForUrl(target.host)}${target.port ? `:${target.port}` : ''}`;
+}
 
 export class TargetError extends Error {
   constructor(message: string) {
@@ -55,9 +59,18 @@ export function parseTarget(rawInput: string): NormalizedTarget {
     const host = (hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname).toLowerCase();
     if (!host) throw new TargetError('URL has no hostname.');
     const path = `${parsed.pathname || '/'}${parsed.search}`;
+    let port: number | null = null;
+    if (parsed.port) {
+      const p = Number(parsed.port);
+      if (!Number.isInteger(p) || p < 1 || p > 65535) {
+        throw new TargetError('URL port must be between 1 and 65535.');
+      }
+      port = p;
+    }
     return {
       kind: isIP(host) === 4 ? 'ipv4' : isIP(host) === 6 ? 'ipv6' : 'url',
       host,
+      port,
       path,
       scheme: parsed.protocol === 'https:' ? 'https' : 'http',
       raw,

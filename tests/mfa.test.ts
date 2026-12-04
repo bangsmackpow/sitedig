@@ -9,6 +9,7 @@ import {
   base32Encode,
   consumeRecoveryCode,
   createLoginChallenge,
+  decryptTotpSecret,
   findChallenge,
   generateRecoveryCodes,
   generateTotpSecret,
@@ -121,7 +122,8 @@ describe('recovery codes', () => {
     setPendingTotpSecret(user.id, second);
     const current = getUserById(user.id)!;
     expect(current.totp_enabled_at).not.toBeNull();
-    expect(current.totp_secret).toBe(first);
+    expect(current.totp_secret).toMatch(/^enc\$1\$/);
+    expect(decryptTotpSecret(current.totp_secret!)).toBe(first);
     expect(getPendingTotpSecret(user.id)).toBe(second);
   });
 });
@@ -161,6 +163,12 @@ describe('login challenges', () => {
     const fresh = getUserById(user.id)!;
     const code = totpCode(secret, totpCounter(Date.now()));
     expect(verifyChallenge(stored, fresh, 'totp', code)).toMatchObject({ ok: true, method: 'totp' });
+
+    // Replaying the same TOTP code on a subsequent challenge must be rejected.
+    const replayChallenge = createLoginChallenge(getUserById(user.id)!);
+    expect(
+      verifyChallenge(findChallenge(replayChallenge.ticket)!, getUserById(user.id)!, 'totp', code),
+    ).toMatchObject({ ok: false, reason: 'invalid_code' });
   });
 
   it('rejects an unavailable method', () => {

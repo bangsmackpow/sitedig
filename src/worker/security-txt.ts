@@ -1,5 +1,5 @@
 import type { NormalizedTarget, SecurityTxtResult } from '../shared/types';
-import { formatHostForUrl } from '../shared/net';
+import { formatTargetOrigin } from '../shared/targets';
 import type { DnsResolver } from './dns';
 import { safeFetchText } from './safe-fetch';
 
@@ -20,7 +20,7 @@ function fieldValues(text: string, field: string): string[] {
 
 export async function securityTxtLookup(target: NormalizedTarget, deps: SecurityTxtDeps = {}): Promise<SecurityTxtResult> {
   const fetchText = deps.fetchText ?? safeFetchText;
-  const base = new URL(`${target.scheme}://${formatHostForUrl(target.host)}/`);
+  const base = new URL(`${formatTargetOrigin(target)}/`);
   const result: SecurityTxtResult = {
     found: false,
     url: null,

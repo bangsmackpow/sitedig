@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mapTechnologyToOsv, osvLookup } from '../src/worker/osv';
 import {
   parseDnsxJson,
   parseFeroxJson,
@@ -168,5 +169,37 @@ describe('parseWaybackUrls', () => {
     const cred = out.find((a) => a.category === 'credential-in-url');
     expect(cred?.tokenParam).toBe('api_key');
     expect(cred?.url).not.toContain('abcdef123456'); // value never stored separately
+  });
+});
+
+describe('osv mapping and severity hydration', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('matches jquery-ui before jquery and drops invalid OpenSSL/nginx mappings', () => {
+    expect(mapTechnologyToOsv('jQuery-UI', '1.13.0')?.name).toBe('jquery-ui');
+    expect(mapTechnologyToOsv('jQuery', '3.6.0')?.name).toBe('jquery');
+    expect(mapTechnologyToOsv('OpenSSL', '3.0.10')).toBeNull();
+    expect(mapTechnologyToOsv('nginx', '1.25.0')).toBeNull();
+  });
+
+  it('hydrates severities from OSV /v1/vulns when querybatch omits severity', async () => {
+    vi.stubGlobal('fetch', async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes('/v1/querybatch')) {
+        return new Response(JSON.stringify({ results: [{ vulns: [{ id: 'GHSA-1111' }, { id: 'GHSA-2222' }] }] }), { status: 200 });
+      }
+      if (s.endsWith('/GHSA-1111')) {
+        return new Response(JSON.stringify({ id: 'GHSA-1111', database_specific: { severity: 'CRITICAL' } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ id: 'GHSA-2222', database_specific: { severity: 'HIGH' } }), { status: 200 });
+    });
+
+    const out = await osvLookup([{ ecosystem: 'npm', name: 'jquery', version: '2.2.4' }]);
+    expect(out).toHaveLength(1);
+    expect(out[0].severities.critical).toBe(1);
+    expect(out[0].severities.high).toBe(1);
+    expect(out[0].severities.medium).toBe(0);
   });
 });

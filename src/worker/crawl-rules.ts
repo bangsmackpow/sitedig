@@ -1,5 +1,5 @@
 import type { CrawlRuleGroup, CrawlRulesResult, NormalizedTarget } from '../shared/types';
-import { formatHostForUrl } from '../shared/net';
+import { formatTargetOrigin } from '../shared/targets';
 import type { DnsResolver } from './dns';
 import { safeFetchText, type SafeFetchResult } from './safe-fetch';
 
@@ -114,7 +114,7 @@ async function fetchSitemap(
 
 export async function crawlRulesLookup(target: NormalizedTarget, deps: CrawlRulesDeps = {}): Promise<CrawlRulesResult> {
   const fetchText = deps.fetchText ?? safeFetchText;
-  const base = new URL(`${target.scheme}://${formatHostForUrl(target.host)}/`);
+  const base = new URL(`${formatTargetOrigin(target)}/`);
   const result: CrawlRulesResult = {
     robots: { found: false, url: null, status: null, groups: [], sitemaps: [], aiBots: [], sensitiveDisallows: [], error: null },
     sitemap: { found: false, urls: [], urlCount: 0, sitemapCount: 0, error: null },

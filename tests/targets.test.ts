@@ -23,10 +23,16 @@ describe('parseTarget', () => {
     expect(t.scheme).toBe('https');
   });
 
-  it('supports http scheme and http-only default paths', () => {
+  it('supports http scheme and preserves explicit port and path', () => {
     const t = parseTarget('http://example.com:8080/health');
     expect(t.scheme).toBe('http');
+    expect(t.port).toBe(8080);
     expect(t.path).toBe('/health');
+  });
+
+  it('omits port when not explicitly provided in URL', () => {
+    const t = parseTarget('https://example.com/app');
+    expect(t.port).toBeNull();
   });
 
   it('parses bare IPv4', () => {

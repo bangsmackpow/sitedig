@@ -5,7 +5,7 @@ import { passwordResetEmail, verificationEmail } from '../email/templates';
 import { consumeEmailToken, createEmailToken, invalidateEmailTokens } from '../email/tokens';
 import { createUser, getUserByEmail, getUserById, setUserVerified, userExistsByEmail, type UserRow } from '../users';
 import { invalidateMfaChallenges } from './mfa';
-import { hashPassword, validatePasswordStrength, verifyPassword } from './passwords';
+import { hashPassword, needsRehash, validatePasswordStrength, verifyPassword } from './passwords';
 import { revokeAllUserSessions } from './sessions';
 
 export class AuthError extends Error {
@@ -79,6 +79,12 @@ export async function login(email: string, password: string): Promise<UserRow> {
   }
   const valid = await verifyPassword(password, user.password_hash);
   if (!valid || user.status === 'disabled') throw new AuthError('Invalid email or password.', 401);
+  if (needsRehash(user.password_hash)) {
+    const { getDb } = await import('../db');
+    const upgraded = await hashPassword(password);
+    getDb().prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(upgraded, new Date().toISOString(), user.id);
+    user.password_hash = upgraded;
+  }
   return user;
 }
 

@@ -30,6 +30,7 @@ function publicJobView(job: Job): PublicJobView {
     error: job.error,
     hasArtifacts: job.status === 'completed' && job.artifacts !== null,
     summaryCounts: job.report ? counts : null,
+    progress: job.progress ?? null,
   };
 }
 
@@ -162,6 +163,10 @@ export function startWorkerServer(opts: { config: ReturnType<typeof getWorkerCon
       sendError(res, 404, 'Scan not found.', 'job_not_found');
       return;
     }
+    if (job.status === 'completed' && !service.getReport(jobId)) {
+      sendError(res, 410, 'The report artifact is no longer available. Reports expire after the retention window.', 'report_expired');
+      return;
+    }
     const filePath = service.getArtifactPath(job, format);
     if (!filePath || !fs.existsSync(filePath)) {
       sendError(res, 409, 'Scan has not completed or has no downloadable report.', 'no_artifacts');
@@ -185,7 +190,6 @@ export function startWorkerServer(opts: { config: ReturnType<typeof getWorkerCon
     });
     stream.pipe(res);
     res.on('finish', () => {
-      service.deleteArtifact(job, format);
       log.info('artifact_delivered', { jobId: safeJobId, format });
     });
   }

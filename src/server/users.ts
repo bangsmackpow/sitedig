@@ -14,6 +14,7 @@ export interface UserRow {
   totp_enabled_at: string | null;
   totp_pending_secret: string | null;
   totp_pending_created_at: string | null;
+  totp_last_step: number | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;

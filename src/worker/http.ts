@@ -7,7 +7,7 @@ import {
   MAX_HTTP_REDIRECTS,
   TLS_CHECK_TIMEOUT_MS,
 } from '../shared/constants';
-import { formatHostForUrl } from '../shared/net';
+import { formatTargetOrigin } from '../shared/targets';
 import { classifyAutomationHint, computeValidityDays } from '../shared/tls-advisories';
 import type { HttpObservation, NormalizedTarget, TlsChainCert, TlsObservation } from '../shared/types';
 import { resolveAndValidate, resolveRedirectLocation, validateRedirect, type DnsResolver } from './dns';
@@ -22,7 +22,7 @@ export interface HttpCheckDeps {
 export async function httpCheck(target: NormalizedTarget, deps: HttpCheckDeps): Promise<HttpObservation> {
   const userAgent = deps.userAgent || DEFAULT_USER_AGENT;
   const redirects: Array<{ status: number; to: string }> = [];
-  const baseUrl = `${target.scheme}://${formatHostForUrl(target.host)}${target.path}`;
+  const baseUrl = `${formatTargetOrigin(target)}${target.path}`;
 
   let attemptScheme: 'http' | 'https' = target.scheme;
   let currentUrl = new URL(baseUrl);
@@ -34,7 +34,7 @@ export async function httpCheck(target: NormalizedTarget, deps: HttpCheckDeps): 
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0 && attemptScheme !== 'http') {
       attemptScheme = 'http';
-      currentUrl = new URL(`${attemptScheme}://${formatHostForUrl(target.host)}${target.path}`);
+      currentUrl = new URL(`${formatTargetOrigin({ scheme: 'http', host: target.host, port: target.port })}${target.path}`);
     }
 
     try {
@@ -214,7 +214,7 @@ export interface TlsCheckDeps {
 }
 
 export async function tlsCheck(target: NormalizedTarget, deps: TlsCheckDeps = {}): Promise<TlsObservation> {
-  const port = 443;
+  const port = target.port ?? 443;
   const resolved = await resolveAndValidate(target.host, deps.resolver);
   const pinnedIp = resolved.addresses[0];
   return new Promise<TlsObservation>((resolvePromise) => {

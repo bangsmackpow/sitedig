@@ -6,7 +6,7 @@ import type { Logger } from '../shared/logger';
 import { PORT_SCOPE_LABELS, DEFAULT_USER_AGENT, MAX_STEP_TIMEOUT_MS, MODERATE_STEP_TIMEOUT_MS } from '../shared/constants';
 import { expandProfile, expandModules, assertApprovedArgs } from '../shared/profiles';
 import { buildExecutiveSummary, renderMarkdown } from '../shared/report';
-import { parseTarget } from '../shared/targets';
+import { formatTargetOrigin, parseTarget } from '../shared/targets';
 import type {
   ArchivedUrl,
   CustomScanOptions,
@@ -49,7 +49,7 @@ import { pageReconLookup } from './page-recon';
 import { safeFetchText } from './safe-fetch';
 import { securityTxtLookup } from './security-txt';
 import { httpCheck as defaultHttpCheck, tlsCheck as defaultTlsCheck } from './http';
-import { formatHostForUrl, isIpv4, isIpv6 } from '../shared/net';
+import { isIpv4, isIpv6 } from '../shared/net';
 import type { HttpObservation, TlsObservation } from '../shared/types';
 import {
   parseNmapGrepable,
@@ -244,6 +244,7 @@ export class ScannerService {
   private readonly aborts = new Map<string, AbortController>();
   private readonly validatedTargets = new Map<string, ResolveResult>();
   private readonly notifications = new Set<Promise<void>>();
+  private cachedToolVersions: Promise<Array<{ tool: string; version: string | null }>> | null = null;
   private ttlTimer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -318,8 +319,7 @@ export class ScannerService {
 
   start(): void {
     fs.mkdirSync(this.config.artifactDir, { recursive: true });
-    const intervalMs = Math.max(60_000, this.config.artifactTtlMinutes * 60_000);
-    this.ttlTimer = setInterval(() => this.sweepArtifacts(), intervalMs);
+    this.ttlTimer = setInterval(() => this.sweepArtifacts(), 60_000);
     this.ttlTimer.unref?.();
     this.log.info('scanner_started', {
       maxConcurrent: this.config.maxConcurrentScans,
@@ -617,6 +617,8 @@ export class ScannerService {
       };
       const plan = expandProfile(job.profile, job.target, job.custom, planOpts);
       const moduleSteps = expandModules(job.modules, job.target, planOpts);
+      const allSteps = [...plan.steps, ...moduleSteps];
+      job.progress = { currentStep: null, completedSteps: 0, totalSteps: allSteps.length };
 
       const observations: Observations = {
         ports: [],
@@ -652,11 +654,16 @@ export class ScannerService {
       const warnings: string[] = [];
       let fatalError: string | null = null;
 
-      for (const step of [...plan.steps, ...moduleSteps]) {
+      for (const step of allSteps) {
         if (isJobCancelled(job)) {
           await this.cleanupDir(jobDir);
           return;
         }
+        job.progress = {
+          currentStep: step.label,
+          completedSteps: toolResults.length,
+          totalSteps: allSteps.length,
+        };
         // Revalidate before EVERY tool execution (rebinding protection).
         let current: ResolveResult;
         try {
@@ -968,6 +975,13 @@ export class ScannerService {
         record.finishedAt = new Date().toISOString();
         record.durationMs = Date.now() - stepStart;
         toolResults.push(record);
+        if (job.progress) {
+          job.progress = {
+            currentStep: step.label,
+            completedSteps: toolResults.length,
+            totalSteps: allSteps.length,
+          };
+        }
 
         if (!record.ok && record.error) {
           warnings.push(`${step.label}: ${record.error}`);
@@ -1146,7 +1160,7 @@ export class ScannerService {
       label: 'WPScan (local-only, auto-detected WordPress)',
       args: [
         '--url',
-        `${job.target.scheme}://${formatHostForUrl(job.target.host)}${job.target.path}`,
+        `${formatTargetOrigin(job.target)}${job.target.path}`,
         ...(this.config.wpscanApiToken ? ['--api-token', this.config.wpscanApiToken] : []),
         '--no-banner',
         '--disable-tls-checks',
@@ -1195,7 +1209,17 @@ export class ScannerService {
     }
   }
 
-  private async captureVersions(job: Job, runnerDeps: RunnerDeps) {
+  private captureVersions(_job: Job, runnerDeps: RunnerDeps): Promise<Array<{ tool: string; version: string | null }>> {
+    if (!this.cachedToolVersions) {
+      this.cachedToolVersions = this.probeAllToolVersions(runnerDeps).catch(() => {
+        this.cachedToolVersions = null;
+        return [];
+      });
+    }
+    return this.cachedToolVersions;
+  }
+
+  private async probeAllToolVersions(runnerDeps: RunnerDeps) {
     const tools = ['nmap', 'whatweb', 'wpscan', 'subfinder', 'dnsx', 'nuclei', 'httpx', 'feroxbuster'] as const;
     const versions: Array<{ tool: string; version: string | null }> = [];
     for (const tool of tools) {
@@ -1261,7 +1285,7 @@ export class ScannerService {
     const MAX_JS_TOTAL_BYTES = 8 * 1024 * 1024;
     try {
       fs.mkdirSync(jsDir, { recursive: true });
-      const baseUrl = `${job.target.scheme}://${formatHostForUrl(job.target.host)}${job.target.path}`;
+      const baseUrl = `${formatTargetOrigin(job.target)}${job.target.path}`;
       const page = await safeFetchText(new URL(baseUrl), {
         resolver: this.resolver,
         userAgent: DEFAULT_USER_AGENT,

@@ -1,5 +1,5 @@
 import { COMMON_PORT_LIST, DEFAULT_HTTP_PATH, DEFAULT_USER_AGENT, MAX_SCAN_TIMEOUT_MS } from './constants';
-import { formatHostForUrl } from './net';
+import { formatTargetOrigin } from './targets';
 import type { CustomScanOptions, ModuleId, NormalizedTarget, PortScope, ScanProfile, ToolName } from './types';
 
 export type ScanTool = ToolName;
@@ -57,7 +57,7 @@ export function expandProfile(profile: ScanProfile, target: NormalizedTarget, cu
   const path = profile === 'custom' ? (custom?.path ?? DEFAULT_HTTP_PATH) : target.path;
   const userAgent = profile === 'custom' ? (custom?.userAgent ?? DEFAULT_USER_AGENT) : DEFAULT_USER_AGENT;
   const intensity = profile === 'deep' ? '7' : profile === 'standard' ? '5' : '2';
-  const hostForUrl = formatHostForUrl(target.host);
+  const origin = formatTargetOrigin(target);
 
   const steps: ToolStep[] = [];
 
@@ -85,7 +85,7 @@ export function expandProfile(profile: ScanProfile, target: NormalizedTarget, cu
     steps.push({
       tool: 'whatweb',
       label: 'WhatWeb technology detection',
-      args: ['-a', '1', '--no-errors', '--user-agent', userAgent, '--log-json', opts.outputPath('whatweb.json'), `${target.scheme}://${hostForUrl}${path}`],
+      args: ['-a', '1', '--no-errors', '--user-agent', userAgent, '--log-json', opts.outputPath('whatweb.json'), `${origin}${path}`],
     });
   }
 
@@ -95,7 +95,7 @@ export function expandProfile(profile: ScanProfile, target: NormalizedTarget, cu
     steps.push({ tool: 'http', label: 'HTTP header inspection', args: [path] });
   }
   if (profile !== 'php' && isEnabled('tls', custom)) {
-    steps.push({ tool: 'tls', label: 'TLS certificate inspection', args: ['443'] });
+    steps.push({ tool: 'tls', label: 'TLS certificate inspection', args: [String(target.port ?? 443)] });
   }
 
   // WPScan is conditionally appended at runtime by the scanner only when
@@ -109,7 +109,7 @@ export function expandProfile(profile: ScanProfile, target: NormalizedTarget, cu
 }
 
 function wpscanStep(target: NormalizedTarget, path: string, opts: PlanOpts): ToolStep {
-  const args = ['--url', `${target.scheme}://${formatHostForUrl(target.host)}${path}`, '--no-banner', '--disable-tls-checks', '--format', 'json', '--output', opts.outputPath('wpscan.json')];
+  const args = ['--url', `${formatTargetOrigin(target)}${path}`, '--no-banner', '--disable-tls-checks', '--format', 'json', '--output', opts.outputPath('wpscan.json')];
   if (opts.wpscanApiToken) {
     args.splice(1, 0, '--api-token', opts.wpscanApiToken);
   }
@@ -123,8 +123,7 @@ function wpscanStep(target: NormalizedTarget, path: string, opts: PlanOpts): Too
  */
 export function expandModules(modules: ModuleId[], target: NormalizedTarget, opts: PlanOpts): ToolStep[] {
   const steps: ToolStep[] = [];
-  const hostForUrl = formatHostForUrl(target.host);
-  const webUrl = `${target.scheme}://${hostForUrl}${target.path}`;
+  const webUrl = `${formatTargetOrigin(target)}${target.path}`;
 
   for (const moduleId of modules) {
     switch (moduleId) {
@@ -149,7 +148,7 @@ export function expandModules(modules: ModuleId[], target: NormalizedTarget, opt
         break;
       }
       case 'tls-hardening':
-        steps.push({ tool: 'testssl', label: 'testssl.sh TLS hardening audit', args: ['--jsonfile', opts.outputPath('testssl.json'), '--fast', `${target.host}:443`] });
+        steps.push({ tool: 'testssl', label: 'testssl.sh TLS hardening audit', args: ['--jsonfile', opts.outputPath('testssl.json'), '--fast', `${target.host}:${target.port ?? 443}`] });
         break;
       case 'content-discovery':
         steps.push({

@@ -5,10 +5,11 @@ remain open. Work through these in priority order.
 
 ## Security hardening
 
-- [ ] Raise scrypt cost and add hash versioning with rehash-on-login. Keep
-      verifying existing `scrypt$1$` hashes while issuing a stronger format.
-- [ ] Add HMAC/pepper for low-entropy hashes (`mfa_challenges.code_hash`,
-      `recovery_codes.code_hash`) and encrypt TOTP secrets at rest.
+- [x] Raise scrypt cost (`scrypt$2$`, N=32768) and add hash versioning with
+      transparent rehash-on-login while keeping legacy `scrypt$1$` verification.
+- [x] Add HMAC-SHA256 peppering for low-entropy hashes (`mfa_challenges.code_hash`,
+      `recovery_codes.code_hash`), AES-256-GCM encryption for TOTP secrets at
+      rest (`MFA_ENCRYPTION_KEY`), and `totp_last_step` replay protection.
 - [ ] Pin GitHub Actions to commit SHAs; verify scanner release-asset SHA256
       checksums; pin the Docker base image by digest.
 - [ ] Triage scanner-tool CVEs (Go binaries, Ruby gems) reported by Trivy and
@@ -18,8 +19,9 @@ remain open. Work through these in priority order.
       metadata ranges (in-process HTTP/TLS checks now pin validated IPs on the
       socket via `src/worker/pinned-fetch.ts` and `tlsCheck`, while external
       subprocess tools still rely on pre-tool DNS validation).
-- [ ] Segment networks so the proxy cannot reach worker endpoints, and deny
-      `/api/internal/*` at the proxy layer.
+- [x] Segment networks in `docker-compose.yml` so the proxy (`backend`) cannot
+      reach `worker:8081` (`sitedig-internal` bridge network); still configure
+      proxy-level `/api/internal/*` blocks where desired.
 
 ## Data and operations
 

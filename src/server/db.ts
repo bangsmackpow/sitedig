@@ -265,6 +265,14 @@ ALTER TABLE users ADD COLUMN totp_pending_secret TEXT;
 ALTER TABLE users ADD COLUMN totp_pending_created_at TEXT;
 `,
   },
+  {
+    version: 6,
+    sql: `
+-- Record the last accepted TOTP time-step counter to prevent replay within the
+-- clock-skew window.
+ALTER TABLE users ADD COLUMN totp_last_step INTEGER;
+`,
+  },
 ];
 
 export function openDatabase(dbPath: string): Db {

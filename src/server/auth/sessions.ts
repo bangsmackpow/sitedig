@@ -39,6 +39,7 @@ export function createSession(userId: number, ipHash?: string, userAgentHash?: s
 export interface SessionUser {
   user: UserRow;
   sessionId: number;
+  lastSeenAt: string | null;
 }
 
 export function getSessionUser(token: string | undefined): SessionUser | null {
@@ -63,7 +64,7 @@ export function getSessionUser(token: string | undefined): SessionUser | null {
   }
   if (row.deleted_at) return null;
   if (row.status === 'disabled') return null;
-  return { user: row as UserRow, sessionId: row.session_id };
+  return { user: row as UserRow, sessionId: row.session_id, lastSeenAt: row.session_last_seen_at };
 }
 
 export function touchSession(sessionId: number): void {

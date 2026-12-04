@@ -47,6 +47,8 @@ export interface NormalizedTarget {
   kind: TargetKind;
   /** Host portion: hostname, or the normalized IP string. */
   host: string;
+  /** Optional explicit port from a URL target (e.g. 8443). */
+  port?: number | null;
   /** Supplied path (defaults to "/"); used only for web-level checks. */
   path: string;
   /** Scheme used for web-level checks (from explicit URL or defaulted). */
@@ -523,6 +525,7 @@ export interface Job {
   error: string | null;
   report: ReportModel | null;
   artifacts: JobArtifactMeta | null;
+  progress?: { currentStep: string | null; completedSteps: number; totalSteps: number } | null;
 }
 
 export interface PublicJobView {
@@ -536,6 +539,7 @@ export interface PublicJobView {
   error: string | null;
   hasArtifacts: boolean;
   summaryCounts: { critical: number; high: number; medium: number; low: number; informational: number } | null;
+  progress?: { currentStep: string | null; completedSteps: number; totalSteps: number } | null;
 }
 
 /** Severity roll-up persisted with scan history. */

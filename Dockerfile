@@ -63,7 +63,7 @@ ENV RUBYOPT="-rlogger -rbase64"
 # --version` gate below fails the build if this ever regresses.
 ARG INSTALL_WPSCAN=true
 ARG WPSCAN_VERSION=3.8.25
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
       libcurl4 \

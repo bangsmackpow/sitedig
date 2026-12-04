@@ -60,6 +60,8 @@ export interface WebConfig {
   scanHistoryRetentionDays: number;
   /** Maximum recurring scans a single user may create. */
   maxSchedulesPerUser: number;
+  /** Optional dedicated key for encrypting TOTP secrets and peppering MFA hashes. */
+  mfaEncryptionKey: string;
 }
 
 export interface WorkerConfig {
@@ -165,6 +167,7 @@ export function getWebConfig(env: NodeJS.ProcessEnv = process.env): WebConfig {
     },
     scanHistoryRetentionDays: intEnv(env, 'SCAN_HISTORY_RETENTION_DAYS', 365),
     maxSchedulesPerUser: intEnv(env, 'MAX_SCHEDULES_PER_USER', 10),
+    mfaEncryptionKey: env.MFA_ENCRYPTION_KEY ?? '',
   };
 }
 

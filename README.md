@@ -128,13 +128,14 @@ services:
       ENABLED_MODULES: ${ENABLED_MODULES:-}
       SCAN_HISTORY_RETENTION_DAYS: ${SCAN_HISTORY_RETENTION_DAYS:-365}
       MAX_SCHEDULES_PER_USER: ${MAX_SCHEDULES_PER_USER:-10}
+      MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:-}
       ADMIN_DIGEST_ENABLED: ${ADMIN_DIGEST_ENABLED:-false}
       ADMIN_DIGEST_HOUR: ${ADMIN_DIGEST_HOUR:-8}
       ADMIN_DIGEST_RECIPIENTS: ${ADMIN_DIGEST_RECIPIENTS:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       - sitedig-data:/data
-    networks: [backend]
+    networks: [backend, sitedig-internal]
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:3000/api/health"]
@@ -166,7 +167,7 @@ services:
       NUCLEI_TEMPLATES_DIR: ${NUCLEI_TEMPLATES_DIR:-/opt/nuclei-templates}
       CONTENT_WORDLIST: ${CONTENT_WORDLIST:-/opt/sitedig/wordlists/common.txt}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-    networks: [backend]
+    networks: [sitedig-internal]
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8081/health"]
@@ -181,6 +182,8 @@ services:
 networks:
   backend:
     external: true
+  sitedig-internal:
+    driver: bridge
 
 volumes:
   sitedig-data:
@@ -224,6 +227,7 @@ The prices shown in the app are display values (`src/shared/pricing.ts`). Create
 | `SITEDIG_IMAGE` | both | `ghcr.io/bangsmackpow/sitedig` | GHCR image name |
 | `SITEDIG_TAG` | both | `latest` | Image tag |
 | `SCAN_SERVICE_TOKEN` | both | — | **Required.** Shared secret between web and worker; at least 32 random characters. Internal endpoints fail closed when unset. |
+| `MFA_ENCRYPTION_KEY` | web | *(empty)* | Optional secret used to AES-256-GCM encrypt TOTP secrets at rest and HMAC-pepper MFA/recovery hashes (falls back to a key derived from `SCAN_SERVICE_TOKEN`). |
 | `WORKER_URL` | web | `http://worker:8081` | Worker HTTP base URL |
 | `WEB_PORT` | web | `3000` | Internal web port |
 | `WORKER_PORT` | worker | `8081` | Internal worker port |
@@ -311,7 +315,7 @@ A module is usable only when it is **both** deployment-enabled (`ENABLED_MODULES
 curl -s https://your-domain/api/health | jq
 ```
 
-`/api/health` returns `version`, the web's effective `enabledModules` and `rawEnabledModules`, and the worker's own `enabledModules`. Read it as follows:
+`/api/health` returns `version`, the web's effective `enabledModules` and `rawEnabledModules`, and the worker's own `enabledModules` (in `hosted` mode, unauthenticated callers receive only `{ ok, service, version, workerOk }` — sign in as an admin for full diagnostics). Read it as follows:
 
 - **No `enabledModules` field** → the running image predates the change; force a re-pull (pin `SITEDIG_TAG` to a `sha-…`/version tag or set `imagePullPolicy: Always`).
 - **`enabledModules` present but missing the module** → `ENABLED_MODULES` was not applied to that service (both `web` and `worker` must have it).
@@ -368,7 +372,7 @@ Each report is organized as **Executive Summary → Findings → Cross-Tool Vali
 - **Cross-Tool Validation Matrix** — a finding × tool grid showing which tools independently observed (✓), disagreed (✗), or did not apply; multi-source agreement raises confidence and disagreement is flagged for verification
 - **How to Resolve (Remediation Playbook)** — with the Premium `remediation-playbook` module: per-finding steps with exact nginx/Apache commands, verification commands, owner/effort, references, and a prioritized 30-day roadmap. Without the module, a one-line remediation plus a Premium teaser is shown
 - **Security posture** - HTTP/TLS/DNS/email scorecards, certificate expiry, CVE context, exposure charts, and tool execution reliability
-- **Interactive report viewer** - authenticated owners (and admins) can view the report at `/scan/<id>` while the in-memory TTL is active. Reports are never persisted; PDF/Markdown downloads remain single-use
+- **Interactive report viewer** - authenticated owners (and admins) can view the report at `/scan/<id>` and download PDF/Markdown artifacts while the in-memory `ARTIFACT_TTL_MINUTES` retention window is active. Reports are never persisted.
 - **Technical Appendix** — one subsection per tool: Nmap ports/services, HTTP header inspection, httpx surface validation, TLS certificate inspection, testssl.sh, WhatWeb technologies, WordPress/WPScan, Subfinder subdomains, DNS records, email/DNS posture, RDAP/WHOIS, Nuclei/Retire vulnerabilities, Feroxbuster paths, Wayback URL history, OSV CVE context, crawl rules/sitemap, security.txt, page metadata/assets, HTTP security posture, DNS/email hardening, DNSSEC, and IP/ASN/edge infrastructure
 - Sanitized tool execution summary and explicit limitations
 
@@ -401,7 +405,7 @@ Notes:
 ```bash
 npm run lint           # next lint (web + shared)
 npm run typecheck      # tsc (web) + tsc (worker)
-npm test               # vitest — 220 tests, including stub-tool integration tests
+npm test               # vitest — 236 tests, including stub-tool integration tests
 npm run build          # worker compile + Next.js production build
 npm run validate:compose
 ```
@@ -412,7 +416,7 @@ Test scanners are Node stubs under `tests/fixtures/stub-bin/` — the test suite
 
 - Commands are built as argv arrays and executed with `execa` — **no shell interpolation**, and arguments are asserted against an allowlist (`assertApprovedArgs`).
 - The worker runs as a **non-root** user; `nmap -sT` (TCP connect) requires no raw sockets or `privileged: true`.
-- Web and worker are process-isolated; the worker is only reachable on the internal network behind a bearer token. The token is required at startup, and internal endpoints fail closed when it is unset.
+- Web and worker are process-isolated and network-segmented (`web` bridges `backend` and `sitedig-internal`; `worker` attaches only to `sitedig-internal`); the worker is only reachable internally behind a bearer token. The token is required at startup, and internal endpoints fail closed when it is unset.
 - Reports never include raw tool output; troubleshooting logs stay in Docker/Portainer.
 - Web mutations require same-origin/CSRF validation, logged-in routes are guarded server-side, login/registration/reset/MFA endpoints are rate-limited, and MFA changes require the current password.
 

@@ -1,5 +1,5 @@
 import type { NormalizedTarget, PageAssetIssue, PageMetadata, PageReconResult, ThirdPartyDomain } from '../shared/types';
-import { formatHostForUrl } from '../shared/net';
+import { formatTargetOrigin } from '../shared/targets';
 import type { DnsResolver } from './dns';
 import { safeFetchText } from './safe-fetch';
 
@@ -118,7 +118,7 @@ function parseMetadata(html: string, base: URL): PageMetadata {
 
 export async function pageReconLookup(target: NormalizedTarget, deps: PageReconDeps = {}): Promise<PageReconOutput> {
   const fetchText = deps.fetchText ?? safeFetchText;
-  const url = new URL(`${target.scheme}://${formatHostForUrl(target.host)}${target.path}`);
+  const url = new URL(`${formatTargetOrigin(target)}${target.path}`);
   const result: PageReconResult = {
     url: url.toString(),
     status: null,

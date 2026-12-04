@@ -78,12 +78,6 @@ export default function ScanApp() {
       .catch(() => setModules([]));
   }, []);
 
-  // Prefill the target when arriving from scan history ("Re-run").
-  useEffect(() => {
-    const t = new URLSearchParams(window.location.search).get('target');
-    if (t) setTarget(t);
-  }, []);
-
   const isBusy = job !== null && (job.status === 'queued' || job.status === 'running');
 
   const stopPolling = useCallback(() => {
@@ -129,6 +123,26 @@ export default function ScanApp() {
     }, 2000);
   }, [stopPolling]);
 
+  // Prefill target (Re-run) and resume any active scan from URL query params.
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    const t = sp.get('target');
+    if (t) setTarget(t);
+    const activeScan = sp.get('scan');
+    if (activeScan) {
+      fetch(`/api/scan/${encodeURIComponent(activeScan)}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { job?: PublicJobView } | null) => {
+          if (!data?.job) return;
+          setJob(data.job);
+          if (data.job.status === 'queued' || data.job.status === 'running') {
+            poll(data.job.id);
+          }
+        })
+        .catch(() => undefined);
+    }
+  }, [poll]);
+
   useEffect(() => stopPolling, [stopPolling]);
 
   const openConsent = () => {
@@ -168,6 +182,9 @@ export default function ScanApp() {
         return;
       }
       setConsentOpen(false);
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('scan', data.jobId);
+      window.history.replaceState(null, '', nextUrl.toString());
       poll(data.jobId);
     } catch {
       setError('Failed to start the scan.');
@@ -286,7 +303,8 @@ export default function ScanApp() {
             id="timeout"
             value={profile === 'custom' ? String(Math.round((custom.timeoutMs ?? 300000) / 1000)) : '300'}
             onChange={(e) => profile === 'custom' && setCustom((prev) => ({ ...prev, timeoutMs: Number(e.target.value) * 1000 }))}
-            disabled={isBusy}
+            disabled={isBusy || profile !== 'custom'}
+            title={profile !== 'custom' ? 'Select the Custom profile to adjust the scan timeout' : undefined}
           >
             {TIMEOUT_OPTIONS.map((s) => (
               <option key={s} value={s}>
@@ -457,7 +475,7 @@ export default function ScanApp() {
 
           {job.status === 'completed' && job.hasArtifacts && (
             <div style={{ marginTop: 14 }}>
-              <p className="meta-line">Reports are downloaded once each — links are single-use.</p>
+              <p className="meta-line">Reports remain downloadable while within the retention window.</p>
               <div style={{ display: 'flex', gap: 12, marginTop: 8, flexWrap: 'wrap' }}>
                 <a className="button" href={`/scan/${encodeURIComponent(job.id)}`}>
                   View report
@@ -483,7 +501,13 @@ export default function ScanApp() {
           )}
 
           {(job.status === 'failed' || job.status === 'cancelled') && job.error && <div className="error-box">{job.error}</div>}
-          {job.status === 'running' && <div className="info-box">Scan in progress. The worker enforces a maximum duration of 10 minutes.</div>}
+          {job.status === 'running' && (
+            <div className="info-box">
+              {job.progress?.currentStep
+                ? `Running step ${Math.min(job.progress.completedSteps + 1, job.progress.totalSteps)} of ${job.progress.totalSteps}: ${job.progress.currentStep}`
+                : 'Scan in progress. The worker enforces a maximum duration of 10 minutes.'}
+            </div>
+          )}
           {job.status === 'queued' && <div className="info-box">Your scan is queued behind other scans.</div>}
         </div>
       )}

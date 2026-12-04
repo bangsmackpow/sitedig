@@ -187,9 +187,11 @@ describe('worker HTTP server', () => {
     const md = await mdRes.text();
     expect(md).toContain('# SiteDig Scan Report');
 
-    // Artifacts are deleted after delivery.
+    // Artifacts remain downloadable within the retention window.
     const secondPdf = await fetch(`${baseUrl}/jobs/${jobId}/artifacts/pdf`, { headers: authHeaders() });
-    expect([404, 409]).toContain(secondPdf.status);
+    expect(secondPdf.status).toBe(200);
+    const secondBytes = Buffer.from(await secondPdf.arrayBuffer());
+    expect(secondBytes.subarray(0, 4).toString()).toBe('%PDF');
   });
 
   it('fails closed when no token is configured', async () => {

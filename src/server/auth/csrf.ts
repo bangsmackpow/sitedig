@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { NextRequest } from 'next/server';
-import { csrfCookieName, getRequestToken } from './sessions';
+import { csrfCookieName } from './sessions';
 import { getWebConfig } from '../../shared/config';
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -15,7 +15,9 @@ export function verifyCsrf(req: NextRequest): boolean {
   const cookie = req.cookies.get(csrfCookieName())?.value;
   const header = req.headers.get('x-csrf-token');
   if (!cookie || !header) return false;
-  return createHash('sha256').update(cookie).digest('hex') === createHash('sha256').update(header).digest('hex');
+  const a = createHash('sha256').update(cookie).digest();
+  const b = createHash('sha256').update(header).digest();
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /** Origin check as an additional layer for mutating requests. */
