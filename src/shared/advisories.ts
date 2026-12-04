@@ -73,12 +73,38 @@ export const PHP2SHELL: PhpAdvisory = {
   ],
 };
 
+export const OPENSSL_DEC_2026: PhpAdvisory = {
+  id: 'openssl-dec-2026',
+  name: 'OpenSSL December 2026 Security & EOL Advisories',
+  cves: ['CVE-2026-123780', 'CVE-2026-120665', 'CVE-2026-120667'],
+  severity: 'high',
+  published: '2026-12-01',
+  summary:
+    'OpenSSL released security updates on December 1, 2026 fixing TLS/DTLS ClientHello memory exhaustion DoS (CVE-2026-123780), ECH hostname bypass (CVE-2026-120665), and ASN.1 buffer overflow (CVE-2026-120667). OpenSSL 3.4 and 3.6 have reached end-of-life.',
+  impact:
+    'Unauthenticated peers can exhaust server memory during TLS handshakes (including TLS 1.2 servers), bypass ECH verification, or crash ASN.1 certificate parsing. EOL branches no longer receive security patches.',
+  remediation:
+    'Upgrade OpenSSL to a supported patched release (3.5.10 LTS, 4.0.4, or 4.1.1), or verify OS vendor backports, and restart TLS-terminating services (nginx, Apache, HAProxy).',
+  references: ['https://openssl-library.org/news/secadv/'],
+  sapis: ['OpenSSL 3.5 LTS', 'OpenSSL 4.0', 'OpenSSL 4.1', 'nginx/Apache mod_ssl'],
+  eolAtOrBelow: { major: 3, minor: 1 },
+  rules: [
+    { branch: '3.2', fixed: '3.5.10' },
+    { branch: '3.3', fixed: '3.5.10' },
+    { branch: '3.4', fixed: '3.5.10' },
+    { branch: '3.5', fixed: '3.5.10' },
+    { branch: '3.6', fixed: '4.0.4' },
+    { branch: '4.0', fixed: '4.0.4' },
+    { branch: '4.1', fixed: '4.1.1' },
+  ],
+};
+
 export const PHP_ADVISORIES: PhpAdvisory[] = [PHP2SHELL];
 
-/** Parse a PHP version from a header, banner, or technology label. */
+/** Parse a runtime version (e.g. PHP 8.4.27 or OpenSSL 3.5.10) from a banner or label. */
 export function parseRuntimeVersion(raw: string | null | undefined): RuntimeVersion | null {
   if (!raw) return null;
-  const match = /php[\/\s:-]*(\d+)\.(\d+)\.(\d+)/i.exec(raw) ?? /(\d+)\.(\d+)\.(\d+)/.exec(raw);
+  const match = /(?:php|openssl)[\/\s:-]*(\d+)\.(\d+)\.(\d+)/i.exec(raw) ?? /(\d+)\.(\d+)\.(\d+)/.exec(raw);
   if (!match) return null;
   const major = Number(match[1]);
   const minor = Number(match[2]);

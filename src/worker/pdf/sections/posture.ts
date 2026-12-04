@@ -1,4 +1,5 @@
 import type { CheckResult, ReportPresentation } from '../../../shared/report-presentation';
+import { expiryWarningDays } from '../../../shared/tls-advisories';
 import type { ReportModel } from '../../../shared/types';
 import { cveBar, horizontalBars } from '../charts';
 import { callout, statusChip } from '../components';
@@ -50,21 +51,26 @@ function tlsCard(doc: PDFKit.PDFDocument, report: ReportModel): void {
     return;
   }
   const days = tls.daysRemaining ?? 0;
-  const color = days <= 30 ? COLORS.danger : days <= 90 ? COLORS.warn : COLORS.success;
+  const totalSpan = Math.max(1, tls.validityDays ?? 365);
+  const warnAt = expiryWarningDays(tls.validityDays);
+  const color = days <= warnAt ? COLORS.danger : days <= warnAt * 2 ? COLORS.warn : COLORS.success;
   doc.font(FONTS.bold).fontSize(22).fillColor(color).text(`${days}`, PAGE.marginX + 14, y + 26, { lineBreak: false });
   doc.font(FONTS.body).fontSize(7.5).fillColor(COLORS.muted).text('days remaining', PAGE.marginX + 14, y + 51, { lineBreak: false });
-  doc.font(FONTS.body).fontSize(8).fillColor(COLORS.text).text(`${tls.issuerCn ?? 'Unknown issuer'} · ${tls.protocol ?? 'unknown protocol'}`, PAGE.marginX + 150, y + 28, {
+  const keyMeta = tls.keyType ? ` · ${tls.keyType}${tls.keyBits ? `-${tls.keyBits}` : ''}` : '';
+  const spanMeta = tls.validityDays ? ` · ${tls.validityDays}d cert` : '';
+  doc.font(FONTS.body).fontSize(8).fillColor(COLORS.text).text(`${tls.issuerCn ?? 'Unknown issuer'} · ${tls.protocol ?? 'unknown protocol'}${keyMeta}`, PAGE.marginX + 150, y + 28, {
     width: CONTENT_WIDTH - 170,
     lineBreak: false,
   });
-  doc.font(FONTS.body).fontSize(7.5).fillColor(COLORS.muted).text(`Valid to ${tls.validTo ?? 'unknown'} · ${tls.selfSigned ? 'self-signed' : 'public certificate'}`, PAGE.marginX + 150, y + 42, {
+  const trustLabel = tls.selfSigned ? 'self-signed' : tls.authorized === false ? 'untrusted chain' : 'trusted chain';
+  doc.font(FONTS.body).fontSize(7.5).fillColor(COLORS.muted).text(`Valid to ${tls.validTo ?? 'unknown'} · ${trustLabel}${spanMeta}`, PAGE.marginX + 150, y + 42, {
     width: CONTENT_WIDTH - 170,
     lineBreak: false,
   });
   const barX = PAGE.marginX + 150;
   const barW = CONTENT_WIDTH - 170;
   doc.roundedRect(barX, y + 58, barW, 6, 3).fill(COLORS.surfaceAlt);
-  doc.roundedRect(barX, y + 58, Math.max(3, barW * Math.min(1, Math.max(0, days / 365))), 6, 3).fill(color);
+  doc.roundedRect(barX, y + 58, Math.max(3, barW * Math.min(1, Math.max(0, days / totalSpan))), 6, 3).fill(color);
   doc.y = y + 92;
 }
 
@@ -80,6 +86,10 @@ export function renderPosture(doc: PDFKit.PDFDocument, report: ReportModel, pres
   subheading(doc, 'HTTP and transport posture', 'Headers, cookies, ALPN, and TLS');
   checkGrid(doc, presentation.posture, 'HTTP posture not assessed');
   tlsCard(doc, report);
+  if (presentation.tlsPosture.length > 0) {
+    subheading(doc, 'TLS upgrade readiness', 'Chain trust, SC-081v3 short-lived compliance, EKU policy, key strength, and TLS 1.3 / PQC');
+    checkGrid(doc, presentation.tlsPosture, 'TLS posture not assessed');
+  }
 
   ensureSpace(doc, 100);
   subheading(doc, 'DNS and email posture', 'SPF, DMARC, DKIM, DNSSEC, CAA, MTA-STS, and TLS reporting');

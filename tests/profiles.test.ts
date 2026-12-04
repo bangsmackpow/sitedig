@@ -30,6 +30,13 @@ describe('expandProfile', () => {
     expect(tools).toEqual(['whatweb', 'http']);
   });
 
+  it('tls profile skips nmap and runs tls, http, and whatweb checks', () => {
+    const plan = expandProfile('tls', target, null, paths);
+    expect(plan.portScope).toBe('common');
+    const tools = plan.steps.map((s) => s.tool);
+    expect(tools).toEqual(['whatweb', 'http', 'tls']);
+  });
+
   it('preserves path for web checks and hostname for nmap', () => {
     const plan = expandProfile('standard', target, null, paths);
     const whatweb = plan.steps.find((s) => s.tool === 'whatweb');

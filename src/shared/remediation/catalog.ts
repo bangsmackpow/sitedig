@@ -791,4 +791,201 @@ export const PLAYBOOKS: Record<string, PlaybookEntry> = {
       },
     },
   },
+  'cert-distrusted-ca': {
+    key: 'cert-distrusted-ca',
+    title: 'Certificate chains to a distrusted or compromised CA',
+    execSummary:
+      'Browsers and major OS/container trust stores have distrusted this CA or intermediate (e.g. eMudhra/emSign Oct–Nov 2026, Entrust, Chunghwa/NetLock). Visitors and API clients will fail TLS verification until the certificate is replaced.',
+    generic: {
+      owner: 'DevOps / security lead',
+      effort: 'S',
+      steps: [
+        { title: 'Issue a replacement certificate from an actively trusted public CA', commands: ['certbot certonly --nginx -d <domain>  # or ACME / DigiCert / Sectigo / SSL.com'] },
+        { title: 'Deploy the new fullchain certificate and reload the TLS terminator.' },
+        { title: 'Update container/OS ca-certificates and certifi bundles on internal callers.' },
+      ],
+      verify: ['openssl s_client -connect <host>:443 -servername <host> -verify_return_error </dev/null exits 0.'],
+      refs: ['https://ccadb.org/'],
+    },
+  },
+  'cert-chain-invalid': {
+    key: 'cert-chain-invalid',
+    title: 'Incomplete or untrusted TLS certificate chain',
+    execSummary:
+      'The server is missing intermediate CA certificates or serving an untrusted chain. Browsers may paper over this via AIA fetching, while mobile apps, curl, and API clients fail outright.',
+    generic: {
+      owner: 'DevOps / sysadmin',
+      effort: 'S',
+      steps: [
+        { title: 'Serve the full chain (leaf + intermediate CA bundle), not just the leaf certificate.' },
+      ],
+      verify: ['openssl s_client -connect <host>:443 -servername <host> -verify_return_error </dev/null succeeds.'],
+      refs: ['https://whatsmychaincert.com/'],
+    },
+    stacks: {
+      nginx: {
+        owner: 'DevOps / sysadmin',
+        effort: 'S',
+        steps: [
+          {
+            title: 'Point ssl_certificate to fullchain.pem',
+            commands: ['ssl_certificate /etc/letsencrypt/live/<domain>/fullchain.pem;', 'nginx -t && systemctl reload nginx'],
+          },
+        ],
+        verify: ['openssl s_client -connect <host>:443 -servername <host> -verify_return_error </dev/null succeeds.'],
+        refs: ['https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_certificate'],
+      },
+      apache: {
+        owner: 'DevOps / sysadmin',
+        effort: 'S',
+        steps: [
+          {
+            title: 'Include fullchain.pem (Apache 2.4.8+)',
+            commands: ['SSLCertificateFile /etc/letsencrypt/live/<domain>/fullchain.pem', 'apachectl configtest && systemctl reload apache2'],
+          },
+        ],
+        verify: ['openssl s_client -connect <host>:443 -servername <host> -verify_return_error </dev/null succeeds.'],
+        refs: ['https://httpd.apache.org/docs/current/mod/mod_ssl.html#sslcertificatefile'],
+      },
+    },
+  },
+  'cert-hostname-mismatch': {
+    key: 'cert-hostname-mismatch',
+    title: 'TLS certificate hostname / SAN mismatch',
+    execSummary: 'The presented certificate does not list this hostname in its Subject Alternative Names (SAN), causing immediate browser/TLS errors.',
+    generic: {
+      owner: 'DevOps / sysadmin',
+      effort: 'S',
+      steps: [
+        { title: 'Re-issue the certificate with all active hostnames (apex + www + subdomains) in the SAN list.', commands: ['certbot --nginx -d <domain> -d www.<domain>'] },
+        { title: 'Check SNI virtual host defaults so requests do not fall back to the wrong vhost certificate.' },
+      ],
+      verify: ['openssl s_client -connect <host>:443 -servername <host> | openssl x509 -noout -ext subjectAltName lists <host>.'],
+      refs: ['https://datatracker.ietf.org/doc/html/rfc6125'],
+    },
+  },
+  'cert-short-lived-readiness': {
+    key: 'cert-short-lived-readiness',
+    title: 'Certificate lifespan incompatible with 2026–2029 short-lived schedule',
+    execSummary:
+      'CA/Browser Forum Ballot SC-081v3 dropped maximum certificate validity to 200 days in March 2026, 100 days in March 2027, and 47 days in March 2029. Long-lived or manually renewed certificates will break or cause outages without ACME/CLM automation.',
+    generic: {
+      owner: 'DevOps / platform engineer',
+      effort: 'M',
+      steps: [
+        {
+          title: 'Adopt automated ACME or CLM renewal',
+          detail: 'Replace manual certificate uploads with Certbot, Caddy, acme.sh, or cloud-managed certificates.',
+          commands: ['certbot --nginx -d <domain>', 'systemctl status certbot.timer'],
+        },
+        { title: 'Enable zero-downtime reload hooks', detail: 'Ensure renewal automatically triggers nginx/Apache/HAProxy reload.' },
+        { title: 'Lower expiry alert thresholds', detail: 'Alert at ~33% remaining lifespan (e.g. 14d for 47d certs, 21d for 90d certs).' },
+      ],
+      verify: ['New certificate validity is <= 90 days and dry-run renewal succeeds: certbot renew --dry-run.'],
+      refs: ['https://cabforum.org/working-groups/server/baseline-requirements/requirements/'],
+    },
+  },
+  'cert-client-auth-eku': {
+    key: 'cert-client-auth-eku',
+    title: 'Public TLS certificate includes deprecated clientAuth EKU',
+    execSummary:
+      'Chrome Root Program policy prohibits public CAs from issuing server certificates with id-kp-clientAuth (1.3.6.1.5.5.7.3.2). Public CAs including Let\'s Encrypt, DigiCert, and Sectigo have retired clientAuth issuance; mTLS relying on public certs will break on renewal.',
+    generic: {
+      owner: 'Security / platform architect',
+      effort: 'M',
+      steps: [
+        { title: 'Audit whether any service-to-service mTLS, VPN, or device workflow uses this public certificate as a client identity.' },
+        { title: 'Deploy a private PKI (e.g. Smallstep step-ca, HashiCorp Vault PKI, AWS Private CA) for all clientAuth / mTLS certificates.' },
+        { title: 'Keep public ACME/CA certificates strictly serverAuth-only for HTTPS traffic.' },
+      ],
+      verify: ['Public HTTPS cert only advertises TLS Web Server Authentication; mTLS clients authenticate against the private CA.'],
+      refs: ['https://letsencrypt.org/docs/profiles/'],
+    },
+  },
+  'cert-weak-crypto': {
+    key: 'cert-weak-crypto',
+    title: 'Weak TLS certificate key size or signature algorithm',
+    execSummary: 'Keys smaller than RSA 2048-bit (or EC 256-bit) or SHA-1/MD5 signatures are rejected by modern clients and violate current cryptographic standards.',
+    generic: {
+      owner: 'DevOps / sysadmin',
+      effort: 'S',
+      steps: [
+        { title: 'Generate an ECDSA P-256 (or RSA 3072-bit) key and re-issue the certificate with SHA-256 or stronger.', commands: ['certbot certonly --key-type ecdsa --elliptic-curve secp256r1 -d <domain>'] },
+      ],
+      verify: ['openssl x509 -noout -text shows Public Key >= 256-bit EC or >= 2048-bit RSA and sha256/ecdsa signature.'],
+      refs: ['https://wiki.mozilla.org/Security/Server_Side_TLS'],
+    },
+  },
+  'cert-ocsp-must-staple': {
+    key: 'cert-ocsp-must-staple',
+    title: 'Deprecated OCSP Must-Staple extension present',
+    execSummary: 'Major CAs and browsers have deprecated OCSP in favor of CRLite and short-lived certificates. Leaving Must-Staple enabled risks hard client failures if OCSP responders are retired.',
+    generic: {
+      owner: 'DevOps / sysadmin',
+      effort: 'S',
+      steps: [
+        { title: 'Remove --must-staple (or tls_feature status_request) from your ACME/certbot config and re-issue.' },
+      ],
+      verify: ['Certificate no longer contains TLS Feature (1.3.6.1.5.5.7.1.24).'],
+      refs: ['https://letsencrypt.org/2024/12/05/ending-ocsp/'],
+    },
+  },
+  'tls-modern-upgrade': {
+    key: 'tls-modern-upgrade',
+    title: 'Upgrade TLS stack for TLS 1.3 and post-quantum readiness',
+    execSummary:
+      'Enabling TLS 1.3 and modernizing the TLS termination library (e.g. OpenSSL 3.5+ with hybrid PQC X25519MLKEM768) improves handshake latency, forward secrecy, and readiness against harvest-now-decrypt-later threats.',
+    generic: {
+      owner: 'DevOps / infrastructure engineer',
+      effort: 'M',
+      steps: [
+        { title: 'Enable TLS 1.3 on the reverse proxy or CDN edge.' },
+        { title: 'Upgrade the host OS/OpenSSL runtime to OpenSSL 3.5 LTS+ (or 4.x) to support hybrid PQC key exchange (X25519MLKEM768).' },
+      ],
+      verify: ['openssl s_client -connect <host>:443 -tls1_3 negotiates TLSv1.3 cleanly.'],
+      refs: ['https://wiki.mozilla.org/Security/Server_Side_TLS', 'https://csrc.nist.gov/projects/post-quantum-cryptography'],
+    },
+    stacks: {
+      nginx: {
+        owner: 'DevOps / infrastructure engineer',
+        effort: 'S',
+        steps: [
+          {
+            title: 'Enable TLS 1.3 and modern groups in nginx',
+            commands: ['ssl_protocols TLSv1.2 TLSv1.3;', 'ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;  # requires OpenSSL 3.5+', 'nginx -t && systemctl reload nginx'],
+          },
+        ],
+        verify: ['openssl s_client -connect <host>:443 -tls1_3 succeeds.'],
+        refs: ['https://nginx.org/en/docs/http/ngx_http_ssl_module.html'],
+      },
+      apache: {
+        owner: 'DevOps / infrastructure engineer',
+        effort: 'S',
+        steps: [
+          {
+            title: 'Enable TLS 1.3 in Apache mod_ssl',
+            commands: ['SSLProtocol -all +TLSv1.2 +TLSv1.3', 'apachectl configtest && systemctl reload apache2'],
+          },
+        ],
+        verify: ['openssl s_client -connect <host>:443 -tls1_3 succeeds.'],
+        refs: ['https://httpd.apache.org/docs/current/mod/mod_ssl.html'],
+      },
+    },
+  },
+  'openssl-upgrade': {
+    key: 'openssl-upgrade',
+    title: 'Upgrade OpenSSL for December 2026 advisories & EOL branches',
+    execSummary:
+      'The exposed banner reports an OpenSSL branch that is end-of-life (3.4 / 3.6 / <= 3.1) or below the December 1, 2026 security releases (3.5.10, 4.0.4, 4.1.1) fixing handshake memory DoS and ASN.1/ECH flaws.',
+    generic: {
+      owner: 'DevOps / platform engineer',
+      effort: 'M',
+      steps: [
+        { title: 'Check installed OpenSSL and distribution backport status', commands: ['openssl version -a', 'apt-cache policy openssl libssl3  # or rpm -q --changelog openssl'] },
+        { title: 'Upgrade to OpenSSL 3.5.10+, 4.0.4+, or 4.1.1+ (or the distro-patched equivalent) and restart TLS services.' },
+      ],
+      verify: ['openssl version reports a patched/supported branch and nginx/Apache have been restarted.'],
+      refs: ['https://openssl-library.org/news/secadv/'],
+    },
+  },
 };

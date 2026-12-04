@@ -1,4 +1,11 @@
 import { riskGrade, riskScore, type RiskGrade } from './risk';
+import {
+  evaluateCertLifetime,
+  evaluateCryptoHygiene,
+  expiryWarningDays,
+  hasDeprecatedPublicClientAuth,
+  matchDistrustedCa,
+} from './tls-advisories';
 import type { Finding, FindingCounts, ReportModel } from './types';
 
 const CATEGORY_LABELS: Record<Finding['category'], string> = {
@@ -61,6 +68,7 @@ export interface ReportPresentation {
   keyTakeaways: string[];
   portGroups: PortGroup[];
   posture: CheckResult[];
+  tlsPosture: CheckResult[];
   dnsEmail: CheckResult[];
   attackSurface: Array<{ label: string; value: number; suffix?: string }>;
   cveSummary: {
@@ -178,6 +186,82 @@ function httpPosture(report: ReportModel): CheckResult[] {
   return checks;
 }
 
+function tlsPostureChecks(report: ReportModel): CheckResult[] {
+  const tls = report.tls;
+  if (!tls || tls.error || !tls.connected) return [];
+  const checks: CheckResult[] = [];
+  const distrusted = matchDistrustedCa(tls);
+  const trusted = tls.authorized !== false && !tls.selfSigned && !distrusted && tls.hostnameMatches !== false;
+  checks.push({
+    label: 'Chain & Trust',
+    status: distrusted ? 'fail' : trusted ? 'pass' : 'warn',
+    detail: distrusted
+      ? distrusted.advisory.name
+      : tls.selfSigned
+        ? 'Self-signed certificate'
+        : tls.hostnameMatches === false
+          ? 'Hostname / SAN mismatch'
+          : tls.authorized === false
+            ? tls.authorizationError ?? 'Untrusted chain'
+            : `Trusted (${tls.chainLength ?? 1} cert(s) in chain)`,
+  });
+
+  const lifetime = evaluateCertLifetime(tls);
+  checks.push({
+    label: 'Short-Lived (SC-081v3)',
+    status:
+      lifetime.status === 'ready'
+        ? 'pass'
+        : lifetime.status === 'non-compliant-200d'
+          ? 'fail'
+          : lifetime.status === 'upgrade-100d-2027'
+            ? 'warn'
+            : 'info',
+    detail:
+      lifetime.validityDays !== null
+        ? `${lifetime.validityDays}-day cert (${tls.automationHint ?? 'unknown'})`
+        : 'Lifespan unknown',
+  });
+
+  if (tls.extKeyUsage !== undefined) {
+    const badClientAuth = hasDeprecatedPublicClientAuth(tls);
+    checks.push({
+      label: 'EKU Policy',
+      status: badClientAuth ? 'warn' : 'pass',
+      detail: badClientAuth ? 'Contains deprecated clientAuth EKU' : 'ServerAuth compliant',
+    });
+  }
+
+  const crypto = evaluateCryptoHygiene(tls);
+  if (tls.keyType || tls.signatureAlgorithm) {
+    checks.push({
+      label: 'Key & Signature',
+      status: crypto.weakKey || crypto.weakSignature ? 'fail' : 'pass',
+      detail: `${tls.keyType ?? 'Key'}${tls.keyBits ? ` ${tls.keyBits}-bit` : ''}${tls.signatureAlgorithm ? ` · ${tls.signatureAlgorithm}` : ''}`,
+    });
+  }
+
+  checks.push({
+    label: 'TLS 1.3 & PQC',
+    status:
+      tls.protocol === 'TLSv1.3'
+        ? tls.pqcHybridNegotiated
+          ? 'pass'
+          : 'info'
+        : tls.protocol === 'TLSv1.2'
+          ? 'warn'
+          : 'fail',
+    detail:
+      tls.protocol === 'TLSv1.3'
+        ? tls.pqcHybridNegotiated
+          ? `TLSv1.3 · ${tls.ephemeralKeyInfo ?? 'PQC hybrid'}`
+          : `TLSv1.3 · ${tls.ephemeralKeyInfo ?? 'classical KEX'}`
+        : `${tls.protocol ?? 'Unknown'} (upgrade to TLS 1.3)`,
+  });
+
+  return checks;
+}
+
 function dnsEmailPosture(report: ReportModel): CheckResult[] {
   const checks: CheckResult[] = [];
   const email = report.email;
@@ -233,8 +317,16 @@ function keyTakeaways(report: ReportModel, counts: FindingCounts, risk: { score:
   if (db) out.push(`${db.ports.length} database/cache port${db.ports.length === 1 ? '' : 's'} are reachable: ${db.ports.map((p) => p.port).join(', ')}.`);
   const remote = groups.find((g) => g.key === 'remote');
   if (remote) out.push(`${remote.ports.length} remote-administration port${remote.ports.length === 1 ? '' : 's'} exposed: ${remote.ports.map((p) => p.port).join(', ')}.`);
-  if (report.tls?.daysRemaining !== null && report.tls?.daysRemaining !== undefined && report.tls.daysRemaining <= 30) {
+  const warnWindow = expiryWarningDays(report.tls?.validityDays);
+  if (report.tls?.daysRemaining !== null && report.tls?.daysRemaining !== undefined && report.tls.daysRemaining <= warnWindow) {
     out.push(`The TLS certificate expires in ${report.tls.daysRemaining} day(s).`);
+  }
+  if (report.tls && !report.tls.error) {
+    const distrusted = matchDistrustedCa(report.tls);
+    if (distrusted) out.push(`TLS chain uses a distrusted CA (${distrusted.advisory.name}).`);
+    if (hasDeprecatedPublicClientAuth(report.tls)) out.push('Public TLS certificate carries deprecated clientAuth EKU (mTLS migration required).');
+    const lifetime = evaluateCertLifetime(report.tls);
+    if (lifetime.status === 'non-compliant-200d') out.push(`TLS certificate lifespan (${lifetime.validityDays}d) exceeds the 2026 200-day maximum.`);
   }
   const posture = httpPosture(report);
   const failing = posture.filter((c) => c.status === 'fail').slice(0, 3);
@@ -290,6 +382,7 @@ export function buildReportPresentation(report: ReportModel): ReportPresentation
     keyTakeaways: keyTakeaways(report, counts, risk, groups),
     portGroups: groups,
     posture: httpPosture(report),
+    tlsPosture: tlsPostureChecks(report),
     dnsEmail: dnsEmailPosture(report),
     attackSurface: [
       { label: 'Open ports', value: report.ports.length },

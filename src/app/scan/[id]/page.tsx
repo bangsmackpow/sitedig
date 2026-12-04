@@ -78,7 +78,13 @@ export default function ReportPage() {
           </p>
           {expiresAt && <p className="meta-line">Available until {new Date(expiresAt).toLocaleString()}. Reports are never stored.</p>}
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+          <a className="button" href={`/api/scan/${encodeURIComponent(String(params.id))}/download/pdf`}>
+            Download PDF
+          </a>
+          <a className="button secondary" href={`/api/scan/${encodeURIComponent(String(params.id))}/download/markdown`}>
+            Download Markdown
+          </a>
           <Link className="button secondary" href="/history">History</Link>
           <Link className="button secondary" href="/">New scan</Link>
         </div>
@@ -209,6 +215,72 @@ export default function ReportPage() {
         </>
       )}
 
+      {report.tls && (
+        <>
+          <h3>TLS certificate &amp; upgrade readiness</h3>
+          {report.tls.error ? (
+            <p className="meta-line">TLS inspection error: {report.tls.error}</p>
+          ) : (
+            <>
+              {presentation.tlsPosture.length > 0 && (
+                <div className="summary-grid" style={{ marginBottom: 10 }}>
+                  {presentation.tlsPosture.map((c) => (
+                    <span
+                      key={c.label}
+                      className={`pill ${c.status === 'fail' ? 'disabled' : c.status === 'warn' || c.status === 'info' ? 'info' : 'active'}`}
+                    >
+                      {c.label}: {c.detail}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <table className="table">
+                <tbody>
+                  <tr><td>Protocol / Cipher</td><td>{report.tls.protocol ?? 'n/a'}{report.tls.cipherName ? ` (${report.tls.cipherName})` : ''}</td></tr>
+                  {report.tls.ephemeralKeyInfo && (
+                    <tr><td>Key exchange</td><td>{report.tls.ephemeralKeyInfo}{report.tls.pqcHybridNegotiated ? ' (PQC hybrid)' : ''}</td></tr>
+                  )}
+                  <tr><td>Subject / Issuer</td><td>{report.tls.subjectCn ?? 'n/a'} · issued by {report.tls.issuerCn ?? 'n/a'}{report.tls.issuerO ? ` (${report.tls.issuerO})` : ''}</td></tr>
+                  <tr>
+                    <td>Validity &amp; lifespan</td>
+                    <td>
+                      {report.tls.validFrom ?? 'n/a'} → {report.tls.validTo ?? 'n/a'}
+                      {report.tls.daysRemaining !== null ? ` (${report.tls.daysRemaining}d remaining` : ''}
+                      {report.tls.validityDays ? `, ${report.tls.validityDays}d total` : ''}
+                      {report.tls.daysRemaining !== null ? ')' : ''}
+                    </td>
+                  </tr>
+                  {report.tls.keyType && (
+                    <tr><td>Public key / Signature</td><td>{report.tls.keyType}{report.tls.keyBits ? ` ${report.tls.keyBits}-bit` : ''}{report.tls.signatureAlgorithm ? ` · ${report.tls.signatureAlgorithm}` : ''}</td></tr>
+                  )}
+                  {report.tls.extKeyUsage && report.tls.extKeyUsage.length > 0 && (
+                    <tr><td>Extended Key Usage</td><td>{report.tls.extKeyUsage.join(', ')}{report.tls.hasClientAuthEku ? ' (includes clientAuth)' : ''}</td></tr>
+                  )}
+                  {report.tls.chain && report.tls.chain.length > 0 && (
+                    <tr><td>Certificate chain</td><td>{report.tls.chain.map((c) => c.subjectCn ?? c.subjectO ?? 'unknown').join(' → ')}</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </>
+          )}
+        </>
+      )}
+
+      {report.tlsHardening && !report.tlsHardening.error && (
+        <>
+          <h3>TLS hardening (testssl.sh)</h3>
+          {report.tlsHardening.weaknesses.length === 0 ? (
+            <p className="meta-line">No notable TLS weaknesses reported by testssl.sh.</p>
+          ) : (
+            <ul>
+              {report.tlsHardening.weaknesses.map((w, i) => (
+                <li key={i}><strong>[{w.severity}] {w.name}</strong> — {w.detail}</li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
       {report.crawlRules && (
         <>
           <h3>Crawl rules</h3>
@@ -282,7 +354,7 @@ export default function ReportPage() {
       </table>
 
       <p className="meta-line" style={{ marginTop: 20 }}>
-        PDF and Markdown downloads are available from the scan page while artifacts remain.
+        PDF and Markdown downloads are available while artifacts remain within the retention window.
       </p>
     </div>
   );

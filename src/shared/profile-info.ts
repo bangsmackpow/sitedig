@@ -105,6 +105,27 @@ export const PROFILE_DESCRIPTIONS: Record<Exclude<ScanProfile, 'custom'>, Profil
       'No exploitation is attempted',
     ],
   },
+  tls: {
+    id: 'tls',
+    name: 'SSL/TLS Readiness',
+    summary:
+      'A fast, free certificate and TLS upgrade-readiness check. Inspects certificate chains, 2026 short-lived compliance (SC-081v3: 200d/100d/47d), distrusted CAs (eMudhra/Entrust), clientAuth EKU bans, TLS 1.3/PQC readiness, and OpenSSL advisories.',
+    tools: ['TLS certificate inspection', 'HTTP headers', 'whatweb'],
+    portScope: 'No port sweep (TLS 443 + HTTP/HTTPS)',
+    expectedDuration: '~5–15 seconds, capped at the configured limit',
+    noise: 'Very low. Single TLS handshake and normal HTTP requests only.',
+    checks: [
+      'Validate the full certificate chain, hostname SAN match, and trust status',
+      'Assess CA/B Forum SC-081v3 short-lived certificate readiness (200d / 100d / 47d) and renewal automation',
+      'Check for distrusted/compromised CAs (eMudhra/emSign, Entrust, Chunghwa/NetLock)',
+      'Flag public certificates carrying deprecated clientAuth EKU or OCSP Must-Staple',
+      'Inspect key strength, signature algorithm, TLS 1.3 / PQC hybrid readiness, and fingerprinted OpenSSL versions',
+    ],
+    limitations: [
+      'Checks the negotiated TLS endpoint and exposed server banners without enumerating all cipher suites (enable TLS Hardening for testssl.sh)',
+      'No port sweep or exploitation is performed',
+    ],
+  },
   standard: {
     id: 'standard',
     name: 'Standard Scan',

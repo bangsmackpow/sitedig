@@ -97,15 +97,36 @@ export function renderAppendix(doc: PDFKit.PDFDocument, report: ReportModel): vo
   }
 
   if (report.tls) {
-    subheading(doc, 'TLS certificate inspection');
-    keyValue(doc, 'Connected', String(report.tls.connected));
-    keyValue(doc, 'Protocol', report.tls.protocol ?? 'n/a');
+    subheading(doc, 'TLS certificate & upgrade readiness');
+    keyValue(doc, 'Connected', `${report.tls.connected} (port ${report.tls.port ?? 443})`);
+    keyValue(doc, 'Protocol / cipher', `${report.tls.protocol ?? 'n/a'}${report.tls.cipherName ? ` (${report.tls.cipherName})` : ''}`);
+    if (report.tls.ephemeralKeyInfo) {
+      keyValue(doc, 'Key exchange', `${report.tls.ephemeralKeyInfo}${report.tls.pqcHybridNegotiated ? ' (PQC hybrid)' : ''}`);
+    }
+    if (report.tls.authorized !== undefined) {
+      keyValue(doc, 'Chain trusted', report.tls.authorized ? 'yes' : `no (${report.tls.authorizationError ?? 'untrusted'})`);
+    }
     keyValue(doc, 'Subject CN', report.tls.subjectCn ?? 'n/a');
-    keyValue(doc, 'Issuer CN', report.tls.issuerCn ?? 'n/a');
+    keyValue(doc, 'Issuer CN', `${report.tls.issuerCn ?? 'n/a'}${report.tls.issuerO ? ` (${report.tls.issuerO})` : ''}`);
     keyValue(doc, 'Valid from', report.tls.validFrom ?? 'n/a');
     keyValue(doc, 'Valid to', report.tls.validTo ?? 'n/a');
+    if (report.tls.validityDays !== null && report.tls.validityDays !== undefined) {
+      keyValue(doc, 'Lifespan', `${report.tls.validityDays} day(s)${report.tls.automationHint ? ` (${report.tls.automationHint})` : ''}`);
+    }
     keyValue(doc, 'Days remaining', report.tls.daysRemaining !== null ? String(report.tls.daysRemaining) : 'n/a');
+    if (report.tls.keyType) keyValue(doc, 'Public key', `${report.tls.keyType}${report.tls.keyBits ? ` ${report.tls.keyBits}-bit` : ''}`);
+    if (report.tls.signatureAlgorithm) keyValue(doc, 'Signature algorithm', report.tls.signatureAlgorithm);
+    if (report.tls.extKeyUsage && report.tls.extKeyUsage.length > 0) {
+      keyValue(doc, 'Extended Key Usage', `${report.tls.extKeyUsage.join(', ')}${report.tls.hasClientAuthEku ? ' (includes clientAuth)' : ''}`);
+    }
+    if (report.tls.hasOcspMustStaple) keyValue(doc, 'OCSP Must-Staple', 'present (deprecated)');
+    if (report.tls.hostnameMatches !== null && report.tls.hostnameMatches !== undefined) {
+      keyValue(doc, 'Hostname / SAN match', report.tls.hostnameMatches ? 'yes' : 'no');
+    }
     keyValue(doc, 'Self-signed', report.tls.selfSigned ? 'yes' : 'no');
+    if (report.tls.chain && report.tls.chain.length > 0) {
+      keyValue(doc, 'Chain', report.tls.chain.map((c) => c.subjectCn ?? c.subjectO ?? 'unknown').join(' -> '));
+    }
   }
 
   if (report.tlsHardening) {

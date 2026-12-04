@@ -410,16 +410,32 @@ export function renderMarkdown(report: ReportModel): string {
     if (t.error) {
       lines.push(`TLS check could not be completed: ${t.error}`);
     } else {
-      lines.push(`- **Connected:** ${t.connected}`);
-      lines.push(`- **Protocol:** ${t.protocol ?? 'n/a'}`);
-      lines.push(`- **Subject CN:** ${escMd(t.subjectCn ?? 'n/a')}`);
-      lines.push(`- **Issuer CN:** ${escMd(t.issuerCn ?? 'n/a')}`);
+      lines.push(`- **Connected:** ${t.connected} (port ${t.port ?? 443})`);
+      lines.push(`- **Protocol / Cipher:** ${t.protocol ?? 'n/a'}${t.cipherName ? ` (${t.cipherName})` : ''}`);
+      if (t.ephemeralKeyInfo) lines.push(`- **Key exchange:** ${escMd(t.ephemeralKeyInfo)}${t.pqcHybridNegotiated ? ' (PQC hybrid)' : ''}`);
+      if (t.alpnProtocol) lines.push(`- **ALPN:** ${escMd(t.alpnProtocol)}`);
+      if (t.authorized !== undefined) lines.push(`- **Chain trusted:** ${t.authorized ? 'yes' : `no (${t.authorizationError ?? 'untrusted'})`}`);
+      lines.push(`- **Subject CN:** ${escMd(t.subjectCn ?? 'n/a')}${t.subjectO ? ` (${escMd(t.subjectO)})` : ''}`);
+      lines.push(`- **Issuer CN:** ${escMd(t.issuerCn ?? 'n/a')}${t.issuerO ? ` (${escMd(t.issuerO)})` : ''}`);
       lines.push(`- **Valid from:** ${t.validFrom ?? 'n/a'}`);
       lines.push(`- **Valid to:** ${t.validTo ?? 'n/a'}`);
+      if (t.validityDays !== null && t.validityDays !== undefined) {
+        lines.push(`- **Certificate lifespan:** ${t.validityDays} day(s)${t.automationHint ? ` (${t.automationHint})` : ''}`);
+      }
       if (t.daysRemaining !== null) {
         lines.push(`- **Days remaining:** ${t.daysRemaining}`);
       }
+      if (t.keyType) lines.push(`- **Public key:** ${t.keyType}${t.keyBits ? ` ${t.keyBits}-bit` : ''}`);
+      if (t.signatureAlgorithm) lines.push(`- **Signature algorithm:** ${escMd(t.signatureAlgorithm)}`);
+      if (t.extKeyUsage && t.extKeyUsage.length > 0) {
+        lines.push(`- **Extended Key Usage:** ${t.extKeyUsage.map(escMd).join(', ')}${t.hasClientAuthEku ? ' (includes clientAuth)' : ''}`);
+      }
+      if (t.hasOcspMustStaple) lines.push('- **OCSP Must-Staple:** present (deprecated)');
+      if (t.hostnameMatches !== null && t.hostnameMatches !== undefined) lines.push(`- **Hostname / SAN match:** ${t.hostnameMatches ? 'yes' : 'no'}`);
       lines.push(`- **Self-signed:** ${t.selfSigned}`);
+      if (t.chain && t.chain.length > 0) {
+        lines.push(`- **Certificate chain (${t.chain.length}):** ${t.chain.map((c) => escMd(c.subjectCn ?? c.subjectO ?? 'unknown')).join(' -> ')}`);
+      }
     }
     lines.push('');
   }

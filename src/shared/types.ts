@@ -1,4 +1,4 @@
-export type ScanProfile = 'quick' | 'standard' | 'deep' | 'php' | 'custom';
+export type ScanProfile = 'quick' | 'standard' | 'deep' | 'php' | 'tls' | 'custom';
 
 export type PortScope = 'common' | 'top100' | 'top1000';
 
@@ -125,6 +125,20 @@ export interface HttpObservation {
   error: string | null;
 }
 
+export interface TlsChainCert {
+  subjectCn: string | null;
+  subjectO: string | null;
+  issuerCn: string | null;
+  issuerO: string | null;
+  validFrom: string | null;
+  validTo: string | null;
+  fingerprint256: string | null;
+  serialNumber: string | null;
+  selfSigned: boolean;
+}
+
+export type TlsAutomationHint = 'acme-automated' | 'managed-edge' | 'commercial-manual' | 'self-signed' | 'unknown';
+
 export interface TlsObservation {
   connected: boolean;
   protocol: string | null;
@@ -136,6 +150,29 @@ export interface TlsObservation {
   selfSigned: boolean;
   /** ALPN protocol negotiated during the handshake (e.g. h2 or http/1.1). */
   alpnProtocol?: string | null;
+  port?: number;
+  authorized?: boolean;
+  authorizationError?: string | null;
+  subjectO?: string | null;
+  issuerO?: string | null;
+  sanDnsNames?: string[];
+  sanIpAddresses?: string[];
+  hostnameMatches?: boolean | null;
+  validityDays?: number | null;
+  keyType?: string | null;
+  keyBits?: number | null;
+  signatureAlgorithm?: string | null;
+  extKeyUsage?: string[];
+  hasClientAuthEku?: boolean;
+  hasOcspMustStaple?: boolean;
+  cipherName?: string | null;
+  cipherVersion?: string | null;
+  ephemeralKeyInfo?: string | null;
+  pqcHybridNegotiated?: boolean | null;
+  chain?: TlsChainCert[];
+  chainLength?: number;
+  incompleteChain?: boolean;
+  automationHint?: TlsAutomationHint;
   error: string | null;
 }
 

@@ -24,8 +24,9 @@ It is **not** a vulnerability scanner. It never runs exploitation, brute force, 
 - **Email delivery** — provider-selectable outbound email via **Resend** (REST, no SDK) or SMTP, used for verification, password reset, MFA codes, and the daily admin digest.
 - **Security-console UI** — responsive light and dark themes, accessible contrast, and a static network backdrop. The interface is intentionally calm and fast: no decorative animation, clear scan status, and plain-language scope before every scan.
 - **Clear commercial terms** — a public Acceptable Use Policy at `/acceptable-use`, transparent Free/Premium pricing at `/pricing`, and a Premium-only support contact at `/support` when `SUPPORT_EMAIL` is configured.
-- **Five scan profiles** — Quick, PHP2Shell Check (free), Standard, Deep, and a bounded Custom profile, each with plain-language scope, tool, noise, and duration descriptions shown before you scan.
-- **Free emergency checks** - curated offline runtime advisories (starting with PHP2Shell, CVE-2026-109618 / CVE-2026-109619) run on every scan and in a dedicated free PHP2Shell profile. Detection is version-based from existing fingerprints; no exploit payloads are sent.
+- **Six scan profiles** — Quick, SSL/TLS Readiness (free), PHP2Shell Check (free), Standard, Deep, and a bounded Custom profile, each with plain-language scope, tool, noise, and duration descriptions shown before you scan.
+- **2026 SSL/TLS certificate & upgrade readiness** — every TLS inspection (and the dedicated free `tls` profile) checks chain trust, hostname SANs, CA/B Forum SC-081v3 short-lived certificate compliance (200d / 100d / 47d) with adaptive expiry thresholds, distrusted CAs (eMudhra/emSign, Entrust, Chunghwa/NetLock), deprecated public `clientAuth` EKU and OCSP Must-Staple extensions, key/signature strength, TLS 1.3 & PQC hybrid readiness, and exposed OpenSSL December 2026 / EOL advisories.
+- **Free emergency checks** - curated offline runtime advisories (PHP2Shell CVE-2026-109618 / CVE-2026-109619 and OpenSSL December 2026 advisories) run on every scan and power dedicated free `php` and `tls` profiles. Detection is version-based from existing fingerprints; no exploit payloads are sent.
 - **Strict target safety** — RFC1918, loopback, link-local, multicast, reserved, documentation, IPv6 ULA, and cloud-metadata addresses are rejected. DNS is re-validated before *every* tool, DNS rebinding is detected, and every HTTP redirect destination is safety-checked.
 - **Authorization gate** — a consent modal with a required checkbox must be acknowledged for **every** scan.
 - **Lifecycle transparency** — simple `queued → running → completed / failed / cancelled` status, with the option to cancel a queued or running scan.
@@ -272,6 +273,7 @@ These checks live in `src/shared/net.ts` and are heavily unit-tested.
 | Profile | Port scope | Typical duration | Notes |
 | --- | --- | --- | --- |
 | **Quick** | Common ports (curated) | ~30–60s | Low noise; fast first look |
+| **SSL/TLS Readiness** | No port sweep (TLS 443 + HTTP/HTTPS) | ~5–15s | Free: cert chain, SC-081v3 (200d/100d/47d), distrusted CAs, `clientAuth` EKU, TLS 1.3/PQC, OpenSSL |
 | **PHP2Shell Check** | No port sweep (HTTP/HTTPS) | ~10-30s | Free: fingerprints PHP and checks CVE-2026-109618 / CVE-2026-109619 |
 | **Standard** | Top 100 TCP | ~1–3 min | Expanded service/version detection |
 | **Deep** | Top 1,000 TCP | up to the scan cap | Detailed enumeration, still hard-capped |

@@ -1,5 +1,13 @@
 import { SECURITY_HEADERS } from '../shared/constants';
-import { evaluatePhpAdvisory, parseRuntimeVersion, PHP2SHELL } from '../shared/advisories';
+import { evaluatePhpAdvisory, OPENSSL_DEC_2026, parseRuntimeVersion, PHP2SHELL } from '../shared/advisories';
+import {
+  evaluateCertLifetime,
+  evaluateCryptoHygiene,
+  expiryWarningDays,
+  hasDeprecatedPublicClientAuth,
+  matchDistrustedCa,
+} from '../shared/tls-advisories';
+import { detectOpenSslRuntime } from './openssl-runtime';
 import { detectPhpRuntime } from './php-runtime';
 import type {
   ArchivedUrl,
@@ -275,6 +283,7 @@ export function buildFindings(input: FindingsInput): Finding[] {
       });
     } else {
       const t = input.tls;
+      const warnWindow = expiryWarningDays(t.validityDays);
       if (t.daysRemaining !== null && t.daysRemaining < 0) {
         const supporting: ToolName[] = ['tls'];
         const conflicting: string[] = [];
@@ -287,9 +296,9 @@ export function buildFindings(input: FindingsInput): Finding[] {
           category: 'misconfiguration',
           severity: 'high',
           title: 'TLS certificate is expired',
-          description: `The certificate presented on port 443 expired ${Math.abs(t.daysRemaining)} day(s) ago.`,
+          description: `The certificate presented on port ${t.port ?? 443} expired ${Math.abs(t.daysRemaining)} day(s) ago.`,
           evidence: [`valid_to: ${t.validTo}`],
-          affected: `${input.host}:443`,
+          affected: `${input.host}:${t.port ?? 443}`,
           confidence: 'high',
           verified: true,
           remediation: 'Renew and re-issue the certificate immediately.',
@@ -297,7 +306,7 @@ export function buildFindings(input: FindingsInput): Finding[] {
           playbookKey: 'cert-expired',
         };
         findings.push(applyCorroboration(finding, corroborate(supporting, conflicting)));
-      } else if (t.daysRemaining !== null && t.daysRemaining <= 30) {
+      } else if (t.daysRemaining !== null && t.daysRemaining <= warnWindow) {
         const supporting: ToolName[] = ['tls'];
         if (httpx?.certExpiry) supporting.push('httpx');
         const finding: Finding = {
@@ -305,17 +314,174 @@ export function buildFindings(input: FindingsInput): Finding[] {
           category: 'misconfiguration',
           severity: 'medium',
           title: 'TLS certificate expires soon',
-          description: `The certificate presented on port 443 expires in ${t.daysRemaining} day(s).`,
-          evidence: [`valid_to: ${t.validTo}`],
-          affected: `${input.host}:443`,
+          description: `The certificate presented on port ${t.port ?? 443} expires in ${t.daysRemaining} day(s) (warning threshold ${warnWindow}d for ${t.validityDays ? `${t.validityDays}-day` : 'this'} certificate).`,
+          evidence: [`valid_to: ${t.validTo}`, ...(t.validityDays ? [`validity_days: ${t.validityDays}`] : [])],
+          affected: `${input.host}:${t.port ?? 443}`,
           confidence: 'high',
           verified: true,
-          remediation: 'Schedule certificate renewal before expiry.',
+          remediation: 'Schedule certificate renewal before expiry and ensure ACME/CLM automation is active.',
           sourceTools: supporting,
           playbookKey: 'cert-expiring',
         };
         findings.push(applyCorroboration(finding, corroborate(supporting)));
       }
+
+      const distrusted = matchDistrustedCa(t);
+      if (distrusted) {
+        const supporting: ToolName[] = ['tls'];
+        const finding: Finding = {
+          id: nextId(),
+          category: 'misconfiguration',
+          severity: distrusted.advisory.severity,
+          title: `Distrusted certificate authority in chain: ${distrusted.advisory.name}`,
+          description: `${distrusted.advisory.summary} Matched ${distrusted.matchedIn}.`,
+          evidence: [
+            `advisory: ${distrusted.advisory.id}`,
+            `matched: ${distrusted.matchedIn}`,
+            ...(t.authorizationError ? [`tls_auth_error: ${t.authorizationError}`] : []),
+          ],
+          affected: `${input.host}:${t.port ?? 443}`,
+          confidence: 'high',
+          verified: true,
+          remediation: distrusted.advisory.remediation,
+          sourceTools: supporting,
+          playbookKey: 'cert-distrusted-ca',
+        };
+        findings.push(applyCorroboration(finding, corroborate(supporting)));
+      }
+
+      if (t.hostnameMatches === false) {
+        const sanPreview = [...(t.sanDnsNames ?? []), ...(t.sanIpAddresses ?? [])].slice(0, 6).join(', ');
+        const finding: Finding = {
+          id: nextId(),
+          category: 'misconfiguration',
+          severity: 'high',
+          title: 'TLS certificate hostname / SAN mismatch',
+          description: `The certificate presented for ${input.host} does not match the target hostname or IP in its Subject Alternative Names (${sanPreview || t.subjectCn || 'none'}).`,
+          evidence: [`host: ${input.host}`, `subject_cn: ${t.subjectCn ?? 'n/a'}`, ...(sanPreview ? [`san: ${sanPreview}`] : [])],
+          affected: `${input.host}:${t.port ?? 443}`,
+          confidence: 'high',
+          verified: true,
+          remediation: 'Re-issue the certificate with the target hostname included in the Subject Alternative Name (SAN) extension.',
+          sourceTools: ['tls'],
+          playbookKey: 'cert-hostname-mismatch',
+        };
+        findings.push(applyCorroboration(finding, corroborate(['tls'])));
+      }
+
+      const alreadyExplainedTrustFail =
+        t.selfSigned || Boolean(distrusted) || t.hostnameMatches === false || (t.daysRemaining !== null && t.daysRemaining < 0);
+      if (t.authorized === false && !alreadyExplainedTrustFail) {
+        const finding: Finding = {
+          id: nextId(),
+          category: 'misconfiguration',
+          severity: 'high',
+          title: t.incompleteChain ? 'Incomplete or untrusted TLS certificate chain' : 'TLS certificate chain failed trust validation',
+          description: `The TLS handshake failed standard trust validation (${t.authorizationError ?? 'untrusted chain'}).${t.incompleteChain ? ' Missing intermediate certificates frequently break API clients, mobile apps, and older stacks.' : ''}`,
+          evidence: [
+            `authorized: false`,
+            `error: ${t.authorizationError ?? 'unknown'}`,
+            `chain_length: ${t.chainLength ?? 1}`,
+          ],
+          affected: `${input.host}:${t.port ?? 443}`,
+          confidence: 'high',
+          verified: true,
+          remediation: 'Serve the full certificate chain (leaf + intermediate CA certificates) from the TLS endpoint.',
+          sourceTools: ['tls'],
+          playbookKey: 'cert-chain-invalid',
+        };
+        findings.push(applyCorroboration(finding, corroborate(['tls'])));
+      }
+
+      const lifetime = evaluateCertLifetime(t);
+      if (lifetime.status === 'non-compliant-200d' || lifetime.status === 'upgrade-100d-2027') {
+        const finding: Finding = {
+          id: nextId(),
+          category: 'misconfiguration',
+          severity: lifetime.status === 'non-compliant-200d' ? 'medium' : 'low',
+          title:
+            lifetime.status === 'non-compliant-200d'
+              ? `Long-lived TLS certificate (${lifetime.validityDays}d) exceeds 2026 200-day limit`
+              : `TLS certificate (${lifetime.validityDays}d) requires automation before 2027 100-day limit`,
+          description: lifetime.reason,
+          evidence: [
+            `validity_days: ${lifetime.validityDays}`,
+            `valid_from: ${t.validFrom ?? 'n/a'}`,
+            `valid_to: ${t.validTo ?? 'n/a'}`,
+            ...(t.automationHint ? [`lifecycle_hint: ${t.automationHint}`] : []),
+          ],
+          affected: `${input.host}:${t.port ?? 443}`,
+          confidence: 'high',
+          verified: true,
+          remediation:
+            'Migrate certificate issuance and renewal to automated ACME/CLM tooling (e.g. Certbot, Caddy, acme.sh, or managed CDN certs) so 200d, 100d (Mar 2027), and 47d (Mar 2029) lifespans rotate without manual intervention.',
+          sourceTools: ['tls'],
+          playbookKey: 'cert-short-lived-readiness',
+        };
+        findings.push(applyCorroboration(finding, corroborate(['tls'])));
+      }
+
+      if (hasDeprecatedPublicClientAuth(t)) {
+        const finding: Finding = {
+          id: nextId(),
+          category: 'misconfiguration',
+          severity: 'medium',
+          title: 'Public TLS certificate contains deprecated clientAuth EKU',
+          description:
+            'This publicly issued certificate includes the id-kp-clientAuth (1.3.6.1.5.5.7.3.2) Extended Key Usage. Under 2026 Chrome Root Program policy, public CAs (including Let\'s Encrypt, DigiCert, and Sectigo) no longer issue dual-purpose serverAuth+clientAuth certificates — any mTLS or machine-auth workflow relying on this cert will break upon renewal.',
+          evidence: [`ext_key_usage: ${(t.extKeyUsage ?? []).join(', ')}`, `issuer: ${t.issuerCn ?? 'n/a'}`],
+          affected: `${input.host}:${t.port ?? 443}`,
+          confidence: 'high',
+          verified: true,
+          remediation:
+            'Keep public CA certificates strictly for serverAuth HTTPS and migrate any mTLS/client-authentication workloads to a private/internal PKI.',
+          sourceTools: ['tls'],
+          playbookKey: 'cert-client-auth-eku',
+        };
+        findings.push(applyCorroboration(finding, corroborate(['tls'])));
+      }
+
+      const cryptoCheck = evaluateCryptoHygiene(t);
+      if (cryptoCheck.weakKey || cryptoCheck.weakSignature) {
+        const finding: Finding = {
+          id: nextId(),
+          category: 'outdated-technology',
+          severity: 'high',
+          title: 'Weak TLS certificate key or signature algorithm',
+          description: cryptoCheck.reasons.join(' '),
+          evidence: [
+            ...(t.keyType ? [`key: ${t.keyType}${t.keyBits ? ` ${t.keyBits}-bit` : ''}`] : []),
+            ...(t.signatureAlgorithm ? [`signature: ${t.signatureAlgorithm}`] : []),
+          ],
+          affected: `${input.host}:${t.port ?? 443}`,
+          confidence: 'high',
+          verified: true,
+          remediation: 'Re-issue the certificate with ECDSA P-256/P-384 or RSA >= 2048-bit (3072-bit recommended) signed with SHA-256 or stronger.',
+          sourceTools: ['tls'],
+          playbookKey: 'cert-weak-crypto',
+        };
+        findings.push(applyCorroboration(finding, corroborate(['tls'])));
+      }
+
+      if (t.hasOcspMustStaple) {
+        const finding: Finding = {
+          id: nextId(),
+          category: 'misconfiguration',
+          severity: 'low',
+          title: 'TLS certificate uses deprecated OCSP Must-Staple extension',
+          description:
+            'The certificate includes the TLS Feature (OCSP Must-Staple) extension. Major CAs and browsers have deprecated OCSP stapling in favor of CRLite and short-lived certificates; keeping Must-Staple can cause client connection failures when OCSP responders are retired.',
+          evidence: ['tls_feature: status_request (1.3.6.1.5.5.7.1.24)'],
+          affected: `${input.host}:${t.port ?? 443}`,
+          confidence: 'high',
+          verified: true,
+          remediation: 'Remove the must-staple flag from your ACME client configuration and re-issue the certificate.',
+          sourceTools: ['tls'],
+          playbookKey: 'cert-ocsp-must-staple',
+        };
+        findings.push(applyCorroboration(finding, corroborate(['tls'])));
+      }
+
       if (t.protocol && t.protocol.toUpperCase().localeCompare('TLSv1.2') < 0) {
         const supporting: ToolName[] = ['tls'];
         if (nucleiMatch(input.vulnerabilities, /deprecated-tls|tls-version/)) supporting.push('nuclei');
@@ -327,7 +493,7 @@ export function buildFindings(input: FindingsInput): Finding[] {
           title: 'Outdated TLS protocol in use',
           description: `The server negotiated ${t.protocol}, which is considered outdated.`,
           evidence: [`protocol: ${t.protocol}`],
-          affected: `${input.host}:443`,
+          affected: `${input.host}:${t.port ?? 443}`,
           confidence: 'high',
           verified: true,
           remediation: 'Disable TLS 1.0/1.1 and enforce TLS 1.2 or newer.',
@@ -335,7 +501,48 @@ export function buildFindings(input: FindingsInput): Finding[] {
           playbookKey: 'tls-legacy',
         };
         findings.push(applyCorroboration(finding, corroborate(supporting)));
+      } else if (t.protocol === 'TLSv1.2') {
+        const finding: Finding = {
+          id: nextId(),
+          category: 'outdated-technology',
+          severity: 'low',
+          title: 'TLS 1.3 not negotiated (upgrade recommended)',
+          description: `The endpoint negotiated ${t.protocol} instead of TLS 1.3. Modern browsers and post-quantum hybrid key exchanges require TLS 1.3.`,
+          evidence: [`protocol: ${t.protocol}`, ...(t.cipherName ? [`cipher: ${t.cipherName}`] : [])],
+          affected: `${input.host}:${t.port ?? 443}`,
+          confidence: 'high',
+          verified: true,
+          remediation: 'Enable TLS 1.3 alongside TLS 1.2 on your reverse proxy or load balancer (upgrade OpenSSL 3.5+ / nginx / Apache).',
+          sourceTools: ['tls'],
+          playbookKey: 'tls-modern-upgrade',
+        };
+        findings.push(applyCorroboration(finding, corroborate(['tls'])));
+      } else if (t.protocol === 'TLSv1.3' && t.pqcHybridNegotiated === false) {
+        findings.push(
+          applyCorroboration(
+            {
+              id: nextId(),
+              category: 'informational',
+              severity: 'informational',
+              title: 'Post-quantum hybrid key exchange not negotiated (upgrade readiness)',
+              description: `TLS 1.3 negotiated classical key exchange (${t.ephemeralKeyInfo ?? 'X25519/ECDH'}) without a hybrid post-quantum group (such as X25519MLKEM768). Plan TLS stack upgrades (OpenSSL 3.5+, modern nginx/CDN edge) ahead of NIST/NSA PQC transition timelines.`,
+              evidence: [
+                `protocol: ${t.protocol}`,
+                ...(t.ephemeralKeyInfo ? [`key_exchange: ${t.ephemeralKeyInfo}`] : []),
+                ...(t.cipherName ? [`cipher: ${t.cipherName}`] : []),
+              ],
+              affected: `${input.host}:${t.port ?? 443}`,
+              confidence: 'medium',
+              verified: true,
+              remediation: 'Upgrade TLS termination stacks to OpenSSL 3.5+ / BoringSSL / Cloudflare-style hybrid PQC support and enable X25519MLKEM768.',
+              sourceTools: ['tls'],
+              playbookKey: 'tls-modern-upgrade',
+            },
+            corroborate(['tls']),
+          ),
+        );
       }
+
       if (t.selfSigned) {
         const supporting: ToolName[] = ['tls'];
         if (nucleiMatch(input.vulnerabilities, /self-signed/)) supporting.push('nuclei');
@@ -347,7 +554,7 @@ export function buildFindings(input: FindingsInput): Finding[] {
           title: 'Self-signed TLS certificate',
           description: 'The certificate presented is self-signed; clients will not be able to validate its chain.',
           evidence: [`subject: ${t.subjectCn ?? 'n/a'}`, `issuer: ${t.issuerCn ?? 'n/a'}`],
-          affected: `${input.host}:443`,
+          affected: `${input.host}:${t.port ?? 443}`,
           confidence: 'high',
           verified: true,
           remediation: 'Use a certificate from a public CA for production endpoints.',
@@ -456,6 +663,41 @@ export function buildFindings(input: FindingsInput): Finding[] {
         remediation: PHP2SHELL.remediation,
         sourceTools: supporting,
         playbookKey: PHP2SHELL.id,
+      };
+      findings.push(applyCorroboration(finding, corroborate(supporting)));
+    }
+  }
+
+  // OpenSSL runtime advisory (Dec 2026 CVEs & 3.4/3.6 EOL)
+  const openssl = detectOpenSslRuntime({
+    technologies: input.technologies,
+    http: input.http,
+    httpx: input.httpx,
+    ports: input.ports,
+  });
+  if (openssl.present && openssl.version) {
+    const evalSsl = evaluatePhpAdvisory(OPENSSL_DEC_2026, parseRuntimeVersion(openssl.version));
+    if (evalSsl.state === 'vulnerable') {
+      const supporting = openssl.sources.length > 0 ? openssl.sources : (['http'] as ToolName[]);
+      const isEolBranch = evalSsl.branch === '3.4' || evalSsl.branch === '3.6' || evalSsl.fixedVersion === null;
+      const finding: Finding = {
+        id: nextId(),
+        category: 'outdated-technology',
+        severity: 'high',
+        title: `OpenSSL ${openssl.version} ${isEolBranch ? 'is EOL or below Dec 2026 patched release' : 'requires upgrade for Dec 2026 advisories'}`,
+        description: `${evalSsl.reason} ${OPENSSL_DEC_2026.summary} (Verify OS vendor security backports before acting if running a distro package.)`,
+        evidence: [
+          `detected OpenSSL: ${openssl.version}`,
+          `source: ${openssl.source ?? supporting.join(', ')}`,
+          ...(evalSsl.fixedVersion ? [`fixed release: ${evalSsl.fixedVersion}`] : []),
+          `advisories: ${OPENSSL_DEC_2026.cves.join(', ')}`,
+        ],
+        affected: `${input.host}${input.path}`,
+        confidence: 'medium',
+        verified: true,
+        remediation: OPENSSL_DEC_2026.remediation,
+        sourceTools: supporting,
+        playbookKey: 'openssl-upgrade',
       };
       findings.push(applyCorroboration(finding, corroborate(supporting)));
     }

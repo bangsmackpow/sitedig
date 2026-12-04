@@ -48,7 +48,7 @@ export function expandProfile(profile: ScanProfile, target: NormalizedTarget, cu
   const portScope: PortScope =
     profile === 'custom'
       ? (custom?.portScope ?? 'top100')
-      : profile === 'quick' || profile === 'php'
+      : profile === 'quick' || profile === 'php' || profile === 'tls'
         ? 'common'
         : profile === 'standard'
           ? 'top100'
@@ -61,7 +61,7 @@ export function expandProfile(profile: ScanProfile, target: NormalizedTarget, cu
 
   const steps: ToolStep[] = [];
 
-  if (profile !== 'php' && isEnabled('nmap', custom)) {
+  if (profile !== 'php' && profile !== 'tls' && isEnabled('nmap', custom)) {
     steps.push({
       tool: 'nmap',
       label: 'Nmap TCP discovery',

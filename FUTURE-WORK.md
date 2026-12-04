@@ -39,6 +39,11 @@ remain open. Work through these in priority order.
       join split TXT chunks, fall back from `www.<domain>` to the apex,
       distinguish `p=none` from missing `rua=`, and cover the regressions in
       `tests/email-posture.test.ts` and `tests/findings.test.ts`.
+- [x] SSL/TLS 2026 certificate & upgrade-readiness checks: SC-081v3 short-lived
+      compliance (200d/100d/47d) with adaptive expiry thresholds, eMudhra/Entrust
+      distrusted CA detection, `clientAuth` EKU & OCSP Must-Staple checks, key/sig
+      hygiene, TLS 1.3/PQC readiness, OpenSSL Dec 2026 advisories, and the free
+      `tls` profile (`src/shared/tls-advisories.ts`, `src/worker/http.ts`).
 - [ ] Extend the curated advisory framework to more runtimes (IIS, Tomcat/Java,
       nginx, Apache) using the same version-range model.
 - [ ] Expand `mapTechnologyToOsv` to cover PHP, IIS, Tomcat/Java, and other
